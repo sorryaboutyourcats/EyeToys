@@ -3,8 +3,8 @@
 WebXR experiments that run in the Steam Frame's built-in Chromium. Stack: Vite + three.js, plain JS (no framework, no TypeScript unless asked).
 
 ## How the dev loop works
-- The user runs `npm run dev` (Vite on port 5173, strictPort) and `npm run tunnel` (reverse SSH tunnel) on the PC.
-- The headset opens `http://localhost:5173`. Thanks to the tunnel it counts as a secure context, so WebXR is available.
+- Default: the user runs `npm run dev:https` (Vite with a self-signed cert, `--host`, port 5173) and opens `https://<pc-ip>:5173` on the headset. HTTPS makes it a secure context, so WebXR is available.
+- Alternative: `npm run dev` plus `npm run tunnel` (reverse SSH tunnel), with the headset opening `http://localhost:5173`.
 - Saving a file triggers a full reload in the headset. That ends any active XR session, and the user has to press "Enter VR" again. Keep changes self-contained so each reload is worth testing.
 
 ## Reading headset logs

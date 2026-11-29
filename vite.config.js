@@ -24,10 +24,10 @@ function xrLogBridge() {
   };
 }
 
-export default defineConfig({
-  plugins: [xrLogBridge(), ...(process.env.HTTPS ? [basicSsl()] : [])],
+export default defineConfig(({ mode }) => ({
+  plugins: [xrLogBridge(), ...(mode === 'https' || process.env.HTTPS ? [basicSsl()] : [])],
   server: {
     port: 5173,
     strictPort: true, // the SSH tunnel expects exactly 5173
   },
-});
+}));

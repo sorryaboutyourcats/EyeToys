@@ -18,24 +18,21 @@ Everything is gaze-driven, menus included. Look at a card for 1 second, or look 
 2. On the PC: `npm install`
 3. Optional, so you aren't asked for a password every time: `ssh-copy-id steamos@frame`
 
-## Every session
-Terminal 1:
-```
-npm run dev
-```
-Terminal 2:
-```
-npm run tunnel
-```
-(If the headset isn't reachable as `frame`, use `FRAME_HOST=192.168.x.x npm run tunnel`.)
+## Every session (simplest: HTTPS, one terminal)
+WebXR only runs on secure pages (`https://` or `localhost`). Plain `http://<pc-ip>` loads, but Enter VR won't work. So serve over HTTPS:
 
-In the headset's Chromium, open **http://localhost:5173** and press **Enter VR**.
+```
+npm run dev:https
+```
+Open the `Network:` address Vite prints (e.g. `https://192.168.1.50:5173`) in the headset's Chromium. Accept the self-signed certificate warning once (Advanced → Proceed), then press **Enter VR**.
 
-Run `claude` in this folder and ask for changes. The headset reloads when you save, so press Enter VR again. Headset console output shows up in terminal 1 and in `logs/xr.log`, which Claude Code knows to read.
+Saving a file reloads the headset page (press Enter VR again). Headset console output shows up in the terminal and in `logs/xr.log`, which Claude Code knows to read.
+
+## Alternative: SSH tunnel (no certificate warning)
+Run `npm run dev` in one terminal and `npm run tunnel` in another (`FRAME_HOST=192.168.x.x npm run tunnel` if the headset isn't reachable as `frame`). Then open **http://localhost:5173** on the headset. Don't use the IP address here: the tunnel makes the headset's own `localhost` point at your PC.
 
 ## Desktop testing
 Open http://localhost:5173 in a desktop browser. Mouse = gaze, click = select, A/D = turn, Esc = menu, C = toggle cursor.
 
 ## If the tunnel doesn't work
-- **HTTPS:** run `npm run dev:https`, open `https://<pc-ip>:5173` in the headset and accept the certificate warning once.
 - **Chrome flag:** in the headset, open `chrome://flags`, enable "Insecure origins treated as secure" and add `http://<pc-ip>:5173`. Then run `npx vite --host`.

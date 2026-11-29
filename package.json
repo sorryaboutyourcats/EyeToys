@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:https": "HTTPS=1 vite --host",
+    "dev:https": "vite --host --mode https",
     "tunnel": "ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -R 5173:localhost:5173 steamos@${FRAME_HOST:-frame}",
     "build": "vite build",
     "preview": "vite preview"
