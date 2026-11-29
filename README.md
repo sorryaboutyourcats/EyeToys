@@ -34,5 +34,5 @@ Run `npm run dev` in one terminal and `npm run tunnel` in another (`FRAME_HOST=1
 ## Desktop testing
 Open http://localhost:5173 in a desktop browser. Mouse = gaze, click = select, A/D = turn, Esc = menu, C = toggle cursor.
 
-## If the tunnel doesn't work
+## Last resort: Chrome flag
 - **Chrome flag:** in the headset, open `chrome://flags`, enable "Insecure origins treated as secure" and add `http://<pc-ip>:5173`. Then run `npx vite --host`.
