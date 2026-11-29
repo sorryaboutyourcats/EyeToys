@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:https": "vite --host --mode https",
-    "tunnel": "ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -R 5173:localhost:5173 steamos@${FRAME_HOST:-frame}",
+    "tunnel": "node scripts/tunnel.js",
     "build": "vite build",
     "preview": "vite preview"
   },

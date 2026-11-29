@@ -29,7 +29,7 @@ Open the `Network:` address Vite prints (e.g. `https://192.168.1.50:5173`) in th
 Saving a file reloads the headset page (press Enter VR again). Headset console output shows up in the terminal and in `logs/xr.log`, which Claude Code knows to read.
 
 ## Alternative: SSH tunnel (no certificate warning)
-Run `npm run dev` in one terminal and `npm run tunnel` in another (`FRAME_HOST=192.168.x.x npm run tunnel` if the headset isn't reachable as `frame`). Then open **http://localhost:5173** on the headset. Don't use the IP address here: the tunnel makes the headset's own `localhost` point at your PC.
+Run `npm run dev` in one terminal and `npm run tunnel` in another (`npm run tunnel -- <headset-ip>` if the headset isn't reachable as `frame`; works in PowerShell too). Then open **http://localhost:5173** on the headset. Don't use the IP address here: the tunnel makes the headset's own `localhost` point at your PC.
 
 ## Desktop testing
 Open http://localhost:5173 in a desktop browser. Mouse = gaze, click = select, A/D = turn, Esc = menu, C = toggle cursor.
