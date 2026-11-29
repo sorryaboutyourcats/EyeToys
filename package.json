@@ -1,0 +1,20 @@
+{
+  "name": "frame-webxr",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:https": "HTTPS=1 vite --host",
+    "tunnel": "ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -R 5173:localhost:5173 steamos@${FRAME_HOST:-frame}",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.181.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-basic-ssl": "^2.1.0",
+    "vite": "^7.2.0"
+  }
+}
