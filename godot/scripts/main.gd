@@ -1,0 +1,460 @@
+extends Node3D
+## Entry point: XR setup (or desktop fallback), environment, gaze-driven menu,
+## game manager, HUD, and splat backgrounds.
+##
+## Headset: look at a card for 1 s (or look + trigger) to select. Grip = menu.
+## Desktop (no headset): mouse = gaze, click = select, A/D = turn, Esc = menu,
+## C = cursor on/off, B = next background.
+
+const GAMES := [
+	preload("res://scripts/games/orb_pop.gd"),
+	preload("res://scripts/games/gaze_test.gd"),
+]
+
+var gaze: Gaze
+var sfx: Sfx
+var backgrounds: SplatBackgrounds
+var xr_interface: XRInterface
+var xr_origin: XROrigin3D
+var xr_camera: XRCamera3D
+var desktop_camera: Camera3D
+
+var env_props: Array[Node3D] = []  # floor/stars: hidden when a splat background is shown
+var menu: Node3D
+var result_root: Node3D
+var hud: GazePanel
+var status_panel: GazePanel
+var bg_card: GazePanel
+var cursor: DwellRing
+var cursor_on := true
+var cards: Array[GazePanel] = []
+
+var mode := "menu"  # menu | game | result
+var game: Node3D = null
+var current_game: GDScript = null
+var pending_face := false
+var status_timer := 0.0
+var fps_timer := 0.0
+var autotest := false
+
+
+func _ready() -> void:
+	autotest = "--autotest" in OS.get_cmdline_user_args()
+	gaze = Gaze.new()
+	add_child(gaze)
+	sfx = Sfx.new()
+	add_child(sfx)
+	_build_world()
+	_setup_xr()
+	backgrounds = SplatBackgrounds.new()
+	add_child(backgrounds)
+	backgrounds.status_changed.connect(_on_bg_status)
+	backgrounds.background_changed.connect(_on_bg_changed)
+	_build_menu()
+	show_menu()
+	print("[app] log file: ", ProjectSettings.globalize_path("user://logs/godot.log"))
+	if autotest:
+		_run_autotest()
+
+
+# ---------------------------------------------------------------- XR / cameras
+
+func _setup_xr() -> void:
+	xr_origin = XROrigin3D.new()
+	add_child(xr_origin)
+	xr_camera = XRCamera3D.new()
+	xr_origin.add_child(xr_camera)
+	desktop_camera = Camera3D.new()
+	desktop_camera.position = Vector3(0, 1.6, 0)
+	desktop_camera.fov = 70
+	add_child(desktop_camera)
+
+	for hand in ["left_hand", "right_hand"]:
+		var c := XRController3D.new()
+		c.tracker = hand
+		c.pose = &"aim"
+		c.button_pressed.connect(_on_controller_button.bind(hand))
+		var m := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(0.03, 0.03, 0.12)
+		m.mesh = box
+		m.material_override = UI.unshaded(Color(0.6, 0.65, 0.75), false, false)
+		c.add_child(m)
+		xr_origin.add_child(c)
+
+	gaze.xr_origin = xr_origin
+	gaze.xr_camera = xr_camera
+	gaze.desktop_camera = desktop_camera
+
+	xr_interface = XRServer.find_interface("OpenXR")
+	if xr_interface and xr_interface.is_initialized():
+		get_viewport().use_xr = true
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		xr_camera.current = true
+		gaze.xr_active = true
+		var oxr := xr_interface as OpenXRInterface
+		oxr.session_begun.connect(_on_session_begun)
+		oxr.pose_recentered.connect(func(): pending_face = true)
+		print("[xr] OpenXR initialised")
+	else:
+		desktop_camera.current = true
+		print("[xr] no headset / OpenXR not running: desktop mode (mouse = gaze)")
+
+
+func _on_session_begun() -> void:
+	var oxr := xr_interface as OpenXRInterface
+	print("[xr] session begun. eye gaze supported by runtime+device: ", oxr.is_eye_gaze_interaction_supported())
+	print("[xr] refresh rate %.0f Hz, available: %s" % [oxr.display_refresh_rate, oxr.get_available_display_refresh_rates()])
+	print("[xr] foveation supported: ", oxr.is_foveation_supported())
+	if not oxr.is_eye_gaze_interaction_supported():
+		push_warning("[xr] Eye gaze not reported as supported. On PC: check Steam Link / SteamVR eye tracking sharing settings.")
+	pending_face = true
+
+
+func _on_controller_button(button: String, _hand: String) -> void:
+	match button:
+		"trigger_click", "select_button", "ax_button":
+			on_action()
+		"grip_click", "by_button", "menu_button":
+			show_menu()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		on_action()
+	elif event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_ESCAPE: show_menu()
+			KEY_C: cursor_on = not cursor_on
+			KEY_B: backgrounds.cycle()
+
+
+# ---------------------------------------------------------------- world
+
+func _build_world() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.055, 0.065, 0.09)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.6, 0.65, 0.8)
+	env.ambient_light_energy = 0.6
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, 30, 0)
+	sun.light_energy = 1.2
+	add_child(sun)
+
+	var floor_mesh := PlaneMesh.new()
+	floor_mesh.size = Vector2(30, 30)
+	var floor_node := MeshInstance3D.new()
+	floor_node.mesh = floor_mesh
+	var fm := StandardMaterial3D.new()
+	fm.albedo_color = Color(0.11, 0.125, 0.16)
+	fm.roughness = 1.0
+	floor_node.material_override = fm
+	add_child(floor_node)
+	env_props.append(floor_node)
+
+	# Distant stars for depth cues: one draw call.
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_POINTS)
+	for i in 700:
+		var v := Vector3(randf_range(-1, 1), randf_range(-0.2, 1), randf_range(-1, 1)).normalized() * 25.0
+		im.surface_add_vertex(v)
+	im.surface_end()
+	var stars := MeshInstance3D.new()
+	stars.mesh = im
+	var sm := UI.unshaded(Color(0.6, 0.67, 0.85), false, false)
+	sm.use_point_size = true
+	sm.point_size = 2.0
+	stars.material_override = sm
+	add_child(stars)
+	env_props.append(stars)
+
+	cursor = DwellRing.new(0.009, Color(1, 1, 1, 0.6), true)
+	add_child(cursor)
+
+	hud = GazePanel.new(Vector2(0.5, 0.15), "", 40, Color(0.04, 0.05, 0.07, 0.6))
+	hud.visible = false
+	add_child(hud)
+
+
+func _on_bg_status(text: String) -> void:
+	print("[splat] ", text)
+	if bg_card:
+		bg_card.set_text("Background:\n%s" % backgrounds.current_name())
+
+
+func _on_bg_changed(active: bool) -> void:
+	for p in env_props:
+		p.visible = not active
+	if bg_card:
+		bg_card.set_text("Background:\n%s" % backgrounds.current_name())
+
+
+# ---------------------------------------------------------------- menu
+
+func _build_menu() -> void:
+	menu = Node3D.new()
+	add_child(menu)
+	result_root = Node3D.new()
+	add_child(result_root)
+
+	var title := GazePanel.new(Vector2(1.6, 0.3), "EYE GAMES\nLook at a card for 1 second (or look + trigger)", 44, Color(0, 0, 0, 0))
+	title.position = Vector3(0, 2.12, -2.2)
+	menu.add_child(title)
+
+	status_panel = GazePanel.new(Vector2(1.2, 0.11), "", 30, Color(0.04, 0.05, 0.07, 0.6))
+	status_panel.position = Vector3(0, 1.86, -2.2)
+	menu.add_child(status_panel)
+
+	# Game cards: kept within about ±20° so the eyes can reach them without turning.
+	var n := GAMES.size()
+	for i in n:
+		var g: GDScript = GAMES[i]
+		var card := GazePanel.new(Vector2(0.7, 0.5), "", 32)
+		card.position = Vector3((i - (n - 1) / 2.0) * 0.78, 1.5, -2.15)
+		card.set_meta("game", g)
+		_add_card(menu, card, 1.0, start_game.bind(g))
+		card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+
+	bg_card = GazePanel.new(Vector2(0.55, 0.16), "Background:\nnone", 30)
+	bg_card.position = Vector3(-0.62, 1.1, -2.0)
+	_add_card(menu, bg_card, 0.8, func(): backgrounds.cycle())
+	bg_card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+
+	var cursor_card := GazePanel.new(Vector2(0.5, 0.16), "Cursor: ON", 30)
+	cursor_card.position = Vector3(0, 1.1, -2.0)
+	_add_card(menu, cursor_card, 0.8, func():
+		cursor_on = not cursor_on
+		cursor_card.set_text("Cursor: %s" % ("ON" if cursor_on else "OFF")))
+	cursor_card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+
+	var gaze_card := GazePanel.new(Vector2(0.55, 0.16), "Gaze: auto", 30)
+	gaze_card.position = Vector3(0.62, 1.1, -2.0)
+	_add_card(menu, gaze_card, 0.8, func():
+		gaze.force_head = not gaze.force_head
+		print("[gaze] force_head=", gaze.force_head)
+		gaze_card.set_text("Gaze: %s" % ("HEAD (forced)" if gaze.force_head else "auto")))
+	gaze_card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+
+
+func _add_card(parent: Node3D, card: GazePanel, dwell_time: float, on_select: Callable) -> void:
+	card.dwell_time = dwell_time
+	card.on_select = on_select
+	parent.add_child(card)
+	cards.append(card)
+
+
+func _refresh_game_cards() -> void:
+	for c in cards:
+		if c.has_meta("game"):
+			var g: GDScript = c.get_meta("game")
+			c.set_text("%s\n%s\nbest: %d" % [g.TITLE, g.BLURB, UI.get_best(g.ID)])
+
+
+func _face_player(group: Node3D) -> void:
+	group.position = Vector3(gaze.head_origin.x, 0, gaze.head_origin.z)
+	group.rotation = Vector3(0, UI.yaw_of(gaze.head_dir), 0)
+
+
+func show_menu() -> void:
+	_clear_game()
+	mode = "menu"
+	menu.visible = true
+	hud.visible = false
+	_refresh_game_cards()
+	_face_player(menu)
+	_reset_cards(0.6)
+
+
+func _reset_cards(delay: float) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	for c in cards:
+		c.dwell = 0.0
+		c.ring.set_progress(0.0)
+		c.enabled_at = now + delay
+
+
+# ---------------------------------------------------------------- games
+
+func start_game(g: GDScript) -> void:
+	_clear_game()
+	print("[game] start %s (gaze source: %s)" % [g.ID, gaze.source])
+	sfx.play("start")
+	mode = "game"
+	menu.visible = false
+	hud.visible = true
+	hud.global_position = gaze.head_origin + Vector3(0, -0.5, -1.4)
+	current_game = g
+	game = g.new()
+	add_child(game)
+	game.start(self)
+
+
+func set_hud(text: String) -> void:
+	hud.set_text(text)
+
+
+func finish_game(score: int, detail: String) -> void:
+	if mode != "game":
+		return
+	mode = "result"
+	var prev := UI.get_best(current_game.ID)
+	var is_best := score > prev and not autotest
+	if is_best:
+		UI.set_best(current_game.ID, score)
+	print("[game] %s finished score=%d best=%d gaze=%s" % [current_game.ID, score, maxi(prev, score), gaze.source])
+	sfx.play("win" if is_best else "end")
+	hud.visible = false
+	if game:
+		game.visible = current_game.ID == "gazetest"  # keep the accuracy markers visible
+
+	_face_player(result_root)
+	var panel := GazePanel.new(Vector2(1.2, 0.5), "%s: %d\n%s\n%s" % [
+		current_game.TITLE, score, "NEW BEST!" if is_best else "best: %d" % maxi(prev, score), detail], 36)
+	panel.position = Vector3(0, 1.72, -2.1)
+	panel.set_accent(is_best)
+	result_root.add_child(panel)
+	panel.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
+
+	var g := current_game
+	var again := GazePanel.new(Vector2(0.5, 0.16), "Play again", 36)
+	again.position = Vector3(-0.3, 1.3, -2.0)
+	_add_card(result_root, again, 1.0, start_game.bind(g))
+	again.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
+	var back := GazePanel.new(Vector2(0.5, 0.16), "Menu", 36)
+	back.position = Vector3(0.3, 1.3, -2.0)
+	_add_card(result_root, back, 1.0, show_menu)
+	back.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
+	_reset_cards(1.2)
+
+
+func _clear_game() -> void:
+	if game:
+		game.queue_free()
+		game = null
+	for c in result_root.get_children():
+		cards.erase(c)
+		c.queue_free()
+
+
+# ---------------------------------------------------------------- selection
+
+func on_action() -> void:
+	if mode == "game":
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	for c in cards:
+		if c.is_visible_in_tree() and now >= c.enabled_at and _card_hit(c):
+			c.on_select.call()
+			return
+
+
+func _card_hit(c: GazePanel) -> bool:
+	# Intersect the gaze ray with the card's plane; accept a small angular margin.
+	var t := c.global_transform
+	var n := t.basis.z.normalized()
+	var denom := n.dot(gaze.dir)
+	if absf(denom) < 1e-4:
+		return false
+	var d := n.dot(t.origin - gaze.origin) / denom
+	if d <= 0.0:
+		return false
+	var local := t.affine_inverse() * (gaze.origin + gaze.dir * d)
+	var margin := d * tan(deg_to_rad(1.5 if gaze.source == "eyes" else 0.8))
+	return absf(local.x) <= c.size.x / 2.0 + margin and absf(local.y) <= c.size.y / 2.0 + margin
+
+
+func _update_cards(delta: float) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	for c in cards:
+		if not c.is_visible_in_tree():
+			continue
+		var looking := now >= c.enabled_at and _card_hit(c)
+		c.dwell = c.dwell + delta if looking else maxf(0.0, c.dwell - delta * 3.0)
+		c.ring.set_progress(c.dwell / c.dwell_time)
+		c.set_hover(looking)
+		if c.dwell >= c.dwell_time:
+			c.dwell = 0.0
+			c.ring.set_progress(0.0)
+			sfx.play("tick")
+			c.on_select.call()
+			return  # selection may rebuild the card list
+
+
+# ---------------------------------------------------------------- loop
+
+func _process(delta: float) -> void:
+	if not gaze.xr_active:
+		var turn := Input.get_axis("ui_right", "ui_left")
+		if Input.is_key_pressed(KEY_A):
+			turn += 1.0
+		if Input.is_key_pressed(KEY_D):
+			turn -= 1.0
+		desktop_camera.rotation.y += clampf(turn, -1, 1) * delta * 1.8
+
+	gaze.update(delta)
+	if pending_face and gaze.source != "mouse":
+		pending_face = false
+		if mode == "menu":
+			_face_player(menu)
+
+	cursor.visible = cursor_on
+	if cursor_on:
+		cursor.global_position = gaze.point_at(1.5)
+		cursor.look_at(gaze.origin, Vector3.UP, true)
+		var col := Color(0.49, 0.95, 1.0, 0.7) if gaze.source == "eyes" else Color(1, 1, 1, 0.55)
+		(cursor.material_override as StandardMaterial3D).albedo_color = col
+
+	if mode == "game" and game:
+		game.tick(delta)
+	else:
+		_update_cards(delta)
+
+	if hud.visible:
+		var fwd := Vector3(gaze.head_dir.x, 0, gaze.head_dir.z).normalized()
+		var target := gaze.head_origin + fwd * 1.4 + Vector3(0, -0.5, 0)
+		hud.global_position = hud.global_position.lerp(target, 1.0 - exp(-delta * 3.0))
+		hud.look_at(gaze.head_origin, Vector3.UP, true)
+
+	status_timer -= delta
+	if status_timer <= 0.0 and menu.visible:
+		status_timer = 0.5
+		status_panel.set_text("Gaze source: %s" % gaze.label())
+		status_panel.label.modulate = Color(0.49, 0.95, 1.0) if gaze.source == "eyes" else Color(0.92, 0.94, 0.97)
+
+	fps_timer += delta
+	if fps_timer >= 5.0:
+		fps_timer = 0.0
+		if gaze.xr_active:
+			print("[perf] fps ~%d mode=%s gaze=%s" % [Engine.get_frames_per_second(), mode, gaze.source])
+
+
+# ---------------------------------------------------------------- self-test
+
+## godot --path . -- --autotest : runs each game briefly and cycles backgrounds,
+## then quits. Used to catch script errors without a headset.
+func _run_autotest() -> void:
+	print("[autotest] start")
+	await get_tree().create_timer(0.5).timeout
+	for g in GAMES:
+		start_game(g)
+		await get_tree().create_timer(2.0).timeout
+		finish_game(1, "autotest")
+		await get_tree().create_timer(0.3).timeout
+		show_menu()
+	for i in backgrounds.files.size() + 1:
+		backgrounds.cycle()
+		var waited := 0.0
+		while backgrounds.loading and waited < 60.0:
+			await get_tree().create_timer(0.2).timeout
+			waited += 0.2
+		await get_tree().create_timer(1.0).timeout  # visible in recorded frames
+	print("[autotest] background now: ", backgrounds.current_name())
+	print("[autotest] done")
+	get_tree().quit()

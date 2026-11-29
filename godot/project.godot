@@ -1,0 +1,42 @@
+; Engine configuration file.
+; Open this folder in Godot 4.7+ (Project Manager > Import > select this project.godot).
+
+config_version=5
+
+[application]
+
+config/name="SteamFrameEyes"
+config/description="Eye-gaze mini games for the Steam Frame, with Gaussian splat backgrounds."
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/vsync/vsync_mode=0
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/gdgs/plugin.cfg")
+
+[gdgs]
+
+rendering/backend="Raster"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+anti_aliasing/quality/msaa_3d=2
+
+[xr]
+
+openxr/enabled=true
+openxr/startup_alert=false
+openxr/default_action_map="res://openxr_action_map.tres"
+openxr/reference_space=2
+openxr/foveation_level=2
+openxr/foveation_dynamic=true
+openxr/foveation_eye_tracked=true
+openxr/extensions/eye_gaze_interaction=true
+shaders/enabled=true

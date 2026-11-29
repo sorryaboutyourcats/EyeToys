@@ -1,0 +1,49 @@
+class_name UI
+extends RefCounted
+## Small helpers shared by the menu and the games.
+
+
+static func unshaded(color: Color, no_depth := false, transparent := true) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = color
+	if transparent or color.a < 1.0:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.no_depth_test = no_depth
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+## Yaw (radians) of a direction, in Godot's convention: rotation.y that makes
+## a node's -Z point along `dir`.
+static func yaw_of(dir: Vector3) -> float:
+	return atan2(-dir.x, -dir.z)
+
+
+## World position at yaw/pitch (degrees, yaw positive = to the right) and
+## distance from `center`, relative to a base yaw (usually the head's yaw when
+## the game started). Keep yaw within about ±25 and pitch within about ±15 so
+## targets sit where the eyes reach comfortably without turning the head.
+static func place(center: Vector3, base_yaw: float, yaw_deg: float, pitch_deg: float, dist: float) -> Vector3:
+	var yaw := base_yaw - deg_to_rad(yaw_deg)
+	var pitch := deg_to_rad(pitch_deg)
+	return center + Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)) * dist
+
+
+static var _best: ConfigFile = null
+
+static func get_best(id: String) -> int:
+	_load_best()
+	return int(_best.get_value("best", id, 0))
+
+
+static func set_best(id: String, value: int) -> void:
+	_load_best()
+	_best.set_value("best", id, value)
+	_best.save("user://best.cfg")
+
+
+static func _load_best() -> void:
+	if _best == null:
+		_best = ConfigFile.new()
+		_best.load("user://best.cfg")

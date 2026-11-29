@@ -1,3 +1,10 @@
 node_modules
 dist
 logs
+
+# Godot
+godot/.godot/
+godot/splats/*.ply
+godot/splats/*.sog
+godot/splats/*.splat
+godot/splats/*.spz

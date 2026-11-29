@@ -1,4 +1,8 @@
-# Frame WebXR: Eye Games
+# SteamFrameEyes
+
+> **Eye tracking lives in the Godot version: see [`godot/README.md`](godot/README.md).** Testing showed the Frame's browser doesn't pass eye-gaze data to WebXR, so the browser version below only works with head gaze.
+
+## Browser (WebXR) version
 
 Eye-gaze mini games for the Steam Frame's Chromium, plus a quick dev loop for building them on your PC.
 

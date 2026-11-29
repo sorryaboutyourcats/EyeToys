@@ -1,0 +1,67 @@
+class_name Sfx
+extends Node
+## Tiny synthesized sound effects. No audio assets needed.
+
+const RATE := 22050
+var _cache := {}
+var _players: Array[AudioStreamPlayer] = []
+
+
+func _ready() -> void:
+	for i in 8:
+		var p := AudioStreamPlayer.new()
+		p.volume_db = -6.0
+		add_child(p)
+		_players.append(p)
+
+
+func play(sound: String, n := 1.0) -> void:
+	# Each note: [from Hz, to Hz, seconds, wave, gain, delay]
+	var notes: Array = []
+	match sound:
+		"pop": notes = [[500.0 + minf(n, 12.0) * 60.0, 1400.0, 0.09, "tri", 0.5, 0.0]]
+		"tick": notes = [[900.0, 900.0, 0.05, "sine", 0.3, 0.0]]
+		"blink": notes = [[1500.0, 600.0, 0.15, "sine", 0.3, 0.0]]
+		"bad": notes = [[220.0, 70.0, 0.4, "square", 0.25, 0.0]]
+		"start": notes = [[523.0, 523.0, 0.12, "tri", 0.4, 0.0], [659.0, 659.0, 0.12, "tri", 0.4, 0.08], [784.0, 784.0, 0.12, "tri", 0.4, 0.16]]
+		"end": notes = [[523.0, 523.0, 0.2, "tri", 0.4, 0.0], [392.0, 392.0, 0.2, "tri", 0.4, 0.15]]
+		"win": notes = [[523.0, 523.0, 0.18, "tri", 0.4, 0.0], [659.0, 659.0, 0.18, "tri", 0.4, 0.1], [784.0, 784.0, 0.18, "tri", 0.4, 0.2], [1047.0, 1047.0, 0.25, "tri", 0.4, 0.3]]
+	for note in notes:
+		_play_note(note)
+
+
+func _play_note(note: Array) -> void:
+	var key := str(note.slice(0, 5))
+	if not _cache.has(key):
+		_cache[key] = _tone(note[0], note[1], note[2], note[3], note[4])
+	if note[5] > 0.0:
+		await get_tree().create_timer(note[5]).timeout
+	for p in _players:
+		if not p.playing:
+			p.stream = _cache[key]
+			p.play()
+			return
+
+
+func _tone(from_hz: float, to_hz: float, dur: float, wave: String, gain: float) -> AudioStreamWAV:
+	var n := int(RATE * dur)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var phase := 0.0
+	for i in n:
+		var t := float(i) / n
+		phase += TAU * from_hz * pow(to_hz / from_hz, t) / RATE
+		var cyc := fmod(phase / TAU, 1.0)
+		var s: float
+		match wave:
+			"square": s = 1.0 if cyc < 0.5 else -1.0
+			"tri": s = 4.0 * absf(cyc - 0.5) - 1.0
+			_: s = sin(phase)
+		var env := minf(1.0, t * 40.0) * pow(1.0 - t, 2.0)
+		data.encode_s16(i * 2, int(clampf(s * env * gain, -1.0, 1.0) * 32767.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = RATE
+	w.stereo = false
+	w.data = data
+	return w
