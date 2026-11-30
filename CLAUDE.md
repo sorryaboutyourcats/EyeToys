@@ -7,7 +7,8 @@ Two versions live here:
   - Logs: the user pastes Godot's Output panel (`[xr]`, `[gaze]`, `[gazetest]`, `[splat]`, `[perf]` lines).
   - Self-test without a headset: `godot --headless --xr-mode off --path godot -- --autotest` (runs each game and cycles splat backgrounds). Unit tests: `godot --headless --xr-mode off --path godot --script res://tools/self_tests.gd`. Jump into a game: `-- --start=<id>`.
   - Calibration: `scripts/games/calibrate.gd` collects raw-vs-target head-local angles; `scripts/calib_fit.gd` fits an affine map; `Gaze` applies it to eye data (user://gaze_calibration.cfg). First real-headset data showed 0.6–5° errors that are worse looking up, which calibration targets.
-  - Voice (Fire & Ice): `scripts/voice.gd` is a trained DTW word spotter on mic band energies (needs `audio/driver/enable_input`). Uses the Windows default recording device.
+  - Fire & Ice: eyes pick the target, the controller picks the element (left trigger = fire, right trigger = ice). Games get buttons via `on_button(button, hand)`; `main.hand_position(hand)` gives the controller position. Voice was tried and dropped at the user's request.
+  - The in-game calibration did not help in the user's first try; the headset's own (SteamVR) eye calibration comes first. Ask for `[calib]` / `[gazetest]` lines before changing calibration code.
   - Passthrough: `main.set_passthrough()` switches OpenXR to alpha blend if the runtime offers it; games opt in with `const PASSTHROUGH := true`. Unverified over SteamVR PC streaming.
   - Splats: `scripts/splat_backgrounds.gd` decodes files at runtime with the vendored gdgs addon's decoders and caches them in `user://splat_cache`. The gdgs backend is forced to Raster (the one that supports VR).
 - **Root folder: the original WebXR version** (below). Tested on the Frame: Chromium exposes no eye gaze to WebXR (only tracked-pointer controllers), so it's head-gaze only.

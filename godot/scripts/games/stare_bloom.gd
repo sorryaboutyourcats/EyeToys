@@ -3,7 +3,8 @@ extends Node3D
 ## stare. Hold your gaze on one spot: a bloom appears and keeps growing bigger
 ## and trippier. Look somewhere new and that spot gets its own style and colour
 ## family (drip, twirl, ripples, kaleidoscope, melt). Old blooms fade slowly.
-## No score; grip (or Esc) returns to the menu.
+## Your eyes also leave a glowing rainbow trail: move them in a circle and a
+## circle is drawn. No score; grip (or Esc) returns to the menu.
 
 const ID := "bloom"
 const TITLE := "Stare Bloom"
@@ -21,6 +22,11 @@ const GROW_ACCEL := 0.06        # ...and it accelerates the longer you stare
 const FADE_RATE := 0.05         # strength per second once you look away
 const MAX_STRENGTH := 4.0
 
+const TRAIL_LIFE := 1.2         # seconds a trail point lasts
+const TRAIL_DIST := 2.2         # metres from the head the trail is drawn at
+const TRAIL_WIDTH := 0.022      # half-width at the newest point (metres)
+const TRAIL_MIN_STEP := 0.4     # degrees of eye movement between trail points
+
 var ctx
 var gaze: Gaze
 var sphere: MeshInstance3D
@@ -31,6 +37,10 @@ var fix_time := 0.0
 var active: Dictionary = {}
 var next_style := 0
 var next_family := 0
+var trail: Array = []   # {dir: Vector3, t: float}, newest last
+var trail_mesh := ImmediateMesh.new()
+var trail_hue := 0.0
+var clock := 0.0
 
 
 func start(p_ctx) -> void:
@@ -50,6 +60,21 @@ func start(p_ctx) -> void:
 	sphere.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	sphere.extra_cull_margin = 100.0
 	add_child(sphere)
+
+	var trail_node := MeshInstance3D.new()
+	trail_node.mesh = trail_mesh
+	trail_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	trail_node.extra_cull_margin = 100.0
+	var tm := StandardMaterial3D.new()
+	tm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tm.vertex_color_use_as_albedo = true
+	tm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	tm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	tm.no_depth_test = true
+	tm.render_priority = 25   # over the blooms
+	trail_node.material_override = tm
+	add_child(trail_node)
 	fix_dir = gaze.dir
 	next_style = randi() % 5
 	next_family = randi() % 6
@@ -61,6 +86,8 @@ func start(p_ctx) -> void:
 
 func tick(delta: float) -> void:
 	sphere.global_position = gaze.head_origin
+	clock += delta
+	_update_trail(delta)
 
 	# Fixation tracking: staying near the same spot = staring.
 	var g := gaze.dir
@@ -125,3 +152,41 @@ func _upload() -> void:
 	mat.set_shader_parameter("bloom_count", blooms.size())
 	mat.set_shader_parameter("bloom_dir", dirs)
 	mat.set_shader_parameter("bloom_params", params)
+
+
+## Eye trail: a ribbon through recent gaze directions, world-locked, drawn at a
+## fixed distance from the head. Colour cycles along it; it fades and thins
+## with age. Points are only added when the eyes move, so a steady stare lets
+## the trail melt away (and the bloom take over).
+func _update_trail(delta: float) -> void:
+	if gaze.source != "eyes" and gaze.source != "mouse":
+		trail.clear()
+		trail_mesh.clear_surfaces()
+		return
+	var d := gaze.dir
+	if trail.is_empty() or rad_to_deg(d.angle_to(trail[-1].dir)) > TRAIL_MIN_STEP:
+		trail_hue = fmod(trail_hue + 0.012, 1.0)
+		trail.append({"dir": d, "t": clock, "hue": trail_hue})
+	while not trail.is_empty() and clock - trail[0].t > TRAIL_LIFE:
+		trail.pop_front()
+
+	trail_mesh.clear_surfaces()
+	if trail.size() < 2:
+		return
+	var head := gaze.head_origin
+	trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for i in trail.size():
+		var p: Dictionary = trail[i]
+		var pos: Vector3 = head + p.dir * TRAIL_DIST
+		var nxt: Vector3 = head + trail[mini(i + 1, trail.size() - 1)].dir * TRAIL_DIST
+		var prv: Vector3 = head + trail[maxi(i - 1, 0)].dir * TRAIL_DIST
+		var tangent := (nxt - prv).normalized()
+		var side := tangent.cross(pos - head).normalized()
+		var life: float = 1.0 - (clock - float(p.t)) / TRAIL_LIFE      # 1 = newest, 0 = oldest
+		var w: float = TRAIL_WIDTH * (0.25 + 0.75 * life)
+		var col := Color.from_hsv(fmod(p.hue + clock * 0.15, 1.0), 0.85, 1.0, life * life)
+		trail_mesh.surface_set_color(col)
+		trail_mesh.surface_add_vertex(pos - side * w)
+		trail_mesh.surface_set_color(col)
+		trail_mesh.surface_add_vertex(pos + side * w)
+	trail_mesh.surface_end()

@@ -16,7 +16,7 @@ const GAMES := [
 
 var gaze: Gaze
 var sfx: Sfx
-var voice: VoiceCommands
+var controllers := {}  # "left_hand"/"right_hand" -> XRController3D
 var backgrounds: SplatBackgrounds
 var environment: Environment
 var passthrough_active := false
@@ -52,8 +52,6 @@ func _ready() -> void:
 	add_child(gaze)
 	sfx = Sfx.new()
 	add_child(sfx)
-	voice = VoiceCommands.new()
-	add_child(voice)
 	_build_world()
 	_setup_xr()
 	backgrounds = SplatBackgrounds.new()
@@ -98,6 +96,7 @@ func _setup_xr() -> void:
 		m.material_override = UI.unshaded(Color(0.6, 0.65, 0.75), false, false)
 		c.add_child(m)
 		xr_origin.add_child(c)
+		controllers[hand] = c
 
 	gaze.xr_origin = xr_origin
 	gaze.xr_camera = xr_camera
@@ -128,8 +127,8 @@ func _on_session_begun() -> void:
 	pending_face = true
 
 
-func _on_controller_button(button: String, _hand: String) -> void:
-	if _forward_button(button):
+func _on_controller_button(button: String, hand: String) -> void:
+	if _forward_button(button, hand):
 		return
 	match button:
 		"trigger_click", "select_button", "ax_button":
@@ -138,9 +137,17 @@ func _on_controller_button(button: String, _hand: String) -> void:
 			show_menu()
 
 
-## Lets the running game claim a button first (e.g. A/X = fire, B/Y = ice).
-func _forward_button(button: String) -> bool:
-	return mode == "game" and game != null and game.has_method("on_button") and game.on_button(button)
+## Lets the running game claim a button first (e.g. left trigger = fire, right trigger = ice).
+func _forward_button(button: String, hand: String) -> bool:
+	return mode == "game" and game != null and game.has_method("on_button") and game.on_button(button, hand)
+
+
+## Where a hand is, for effects that start at the controller. Desktop: below the camera.
+func hand_position(hand: String) -> Vector3:
+	if gaze.xr_active and controllers.has(hand):
+		return (controllers[hand] as Node3D).global_position
+	var side := -0.25 if hand == "left_hand" else 0.25
+	return gaze.head_origin + gaze.head_basis * Vector3(side, -0.3, -0.2)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -149,8 +156,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ESCAPE: show_menu()
-			KEY_F: _forward_button("ax_button")
-			KEY_I: _forward_button("by_button")
+			KEY_F: _forward_button("trigger_click", "left_hand")
+			KEY_I: _forward_button("trigger_click", "right_hand")
 			KEY_C: cursor_on = not cursor_on
 			KEY_B: backgrounds.cycle()
 
@@ -554,8 +561,8 @@ func _run_autotest() -> void:
 		if g.ID == "fireice":
 			game._start_play()
 			await get_tree().create_timer(6.0).timeout
-			_forward_button("ax_button")
-			_forward_button("by_button")
+			_forward_button("trigger_click", "left_hand")
+			_forward_button("trigger_click", "right_hand")
 			await get_tree().create_timer(4.0).timeout
 		if mode == "game" and not g.get_script_constant_map().get("ENDLESS", false):
 			finish_game(1, "autotest")

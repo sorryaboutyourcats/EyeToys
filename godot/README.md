@@ -15,9 +15,18 @@ It runs on your **PC** and streams to the Frame through SteamVR / Steam Link. Th
 1. Start SteamVR with the Frame connected.
 2. In Godot, press **F5** (Run Project). The game opens in the headset.
 3. The menu shows **Gaze source:** `EYE TRACKING` (good) or `HEAD GAZE (no eye data)`.
-4. Play **Calibrate** once (about 40 s: look at 15 dots with your head still). It fixes gaze that reads too high, too low or off to one side, and is saved for next time. Then run **Gaze Test** to check: it reports the average error in degrees. Good is around 1–2°. The **Calibration** card in the menu turns the correction on and off for comparison.
+4. First, run the Frame's own eye-tracking calibration (see "Calibration" below). Then optionally play **Calibrate** once (about 40 s: look at 15 dots with your head still). It fixes gaze that reads too high, too low or off to one side, and is saved for next time. Then run **Gaze Test** to check: it reports the average error in degrees. Good is around 1–2°. The **Calibration** card in the menu turns the correction on and off for comparison.
 
 Controls: look at a card for 1 s, or look and pull the trigger. Grip = back to menu.
+
+## Calibration
+The headset's own eye-tracking calibration matters most, because the game receives gaze *after* SteamVR has processed it. Community reports (not Valve docs) say:
+- The Frame keeps calibrating itself as you click SteamVR menus with the laser, by looking at what you click. Clicking around the SteamVR dashboard carefully, looking right at each button, helps.
+- There may be an explicit calibration under the headset's **Settings → Display → Eye Tracking Calibration**. That menu path is unconfirmed.
+- **VR Settings → General → Track Dominant Eye Only** (with "show advanced settings" on) can help if one eye tracks worse.
+- If you wear glasses or prescription inserts, recalibrate with them in.
+
+The in-game **Calibrate** adds a correction on top. If it makes things worse, turn it off with the **Calibration** card in the menu.
 
 ## What's in it
 | | |
@@ -25,13 +34,8 @@ Controls: look at a card for 1 s, or look and pull the trigger. Grip = back to m
 | **Gaze Test** | 9 dots; measures tracking error and which way it leans. |
 | **Calibrate** | 15 dots; fits and saves a per-user correction. |
 | **Orb Pop** | Look at orbs to pop them. 45 s, combos. |
-| **Fire & Ice Panda** | A panda throws fireballs and snowballs. Look at a ball and say **"ICE"** to put out a fireball or **"FIRE"** to melt a snowball. Saying the same element makes it bigger and faster. |
-| **Stare Bloom** | Passthrough. Stare at a spot and a psychedelic bloom grows out of it (drip, twirl, ripples, kaleidoscope, melt), getting bigger and trippier the longer you stare. Each new spot gets a different style and colour family. Grip to leave. |
-
-### Fire & Ice voice setup
-The first time, the game asks you to say **FIRE** three times and **ICE** three times. It learns your voice from those (no speech service, nothing leaves your PC). "Retrain voice" redoes it.
-- The microphone is Windows' **default recording device**. When playing through Steam Link, set the headset's microphone (something like "Steam Streaming Microphone") as the default in Windows Sound settings. The game shows a "mic |||" meter so you can see it's hearing you.
-- Backup controls: **A/X = fire, B/Y = ice** (desktop: F / I).
+| **Fire & Ice Panda** | A panda throws fireballs and snowballs. Look at a ball and pull the **left trigger** for fire (melts snowballs) or the **right trigger** for ice (puts out fireballs). Your eyes pick the target, not the controller. The wrong element makes the ball bigger and faster. Desktop: F / I. |
+| **Stare Bloom** | Passthrough. Stare at a spot and a psychedelic bloom grows out of it (drip, twirl, ripples, kaleidoscope, melt), getting bigger and trippier the longer you stare. Each new spot gets a different style and colour family. Your eyes also draw a fading rainbow trail: move them in a circle and you draw a circle. Grip to leave. |
 
 ### Stare Bloom passthrough
 This uses the headset camera feed when the runtime offers it (OpenXR "alpha blend" mode). Over PC streaming that may not be available. In that case the game says so and the blooms appear over the virtual room instead, and the log shows `[passthrough] supported blend modes: ...`. Note the Frame's passthrough is monochrome, so the colour comes from the blooms.
@@ -44,7 +48,7 @@ Godot's **Output** panel (bottom of the editor) shows lines starting with `[xr]`
 - `[gaze] eye tracker present: ...`
 - `[gaze] last 5s: eye data N/M frames, eye-vs-head angle ...`
 - `[gazetest] ... gaze reads yaw +x pitch +y` (which way the error leans) and `[calib] ...` lines
-- `[voice] ...` (mic device, what it heard) and `[passthrough] ...`
+- `[passthrough] ...`
 
 ## Gaussian splat backgrounds
 Drop `.ply` / `.compressed.ply` / `.sog` / `.splat` files into `godot/splats/` (see `splats/README.md`), then look at the **Background** card to cycle through them. Files from https://superspl.at/ work when their creator allows downloads. Keep VR scenes under about 1–1.5M splats.
@@ -55,14 +59,12 @@ Splats are rendered by the MIT-licensed [gdgs](https://github.com/ReconWorldLab/
 - `scripts/main.gd`: XR setup and desktop fallback, menu, game manager, HUD, passthrough switching, `--autotest` self-test, `--start=<game id>` shortcut.
 - `scripts/gaze.gd`: gaze provider (eyes / head / mouse), calibration, smoothing, `is_looking_at`.
 - `scripts/calib_fit.gd`: calibration fitting (affine map in head-local degrees).
-- `scripts/voice.gd`: trained word spotter (mic, band energies, DTW).
 - `shaders/stare_bloom.gdshader`: the bloom effect.
 - `scripts/games/`: one script per game, each with `ID`, `TITLE`, `BLURB`, `start(ctx)` and `tick(delta)`; optional `stop()`, `on_button(name)`, and constants `PASSTHROUGH`, `ENDLESS`, `HIDE_CURSOR`.
-- `tools/self_tests.gd`: unit tests for calibration and voice matching (`godot --headless --xr-mode off --path . --script res://tools/self_tests.gd`).
+- `tools/self_tests.gd`: unit tests for calibration (`godot --headless --xr-mode off --path . --script res://tools/self_tests.gd`).
 - `scripts/splat_backgrounds.gd`: runtime splat loading, caching and placement.
 - `openxr_action_map.tres`: Godot's default controller bindings **plus** an `eye_gaze_pose` binding. Regenerate it with `tools/make_action_map.gd`.
 
 ## Not done yet
 - Standalone builds that run on the Frame itself (Android or Linux arm64 export). Splats would need a much smaller budget there.
 - Firefly, Laser Eyes and a front-facing redesign of Statues.
-- Voice uses a small trained matcher, which is fine for two words. A real speech engine could be added later for more commands.

@@ -1,4 +1,4 @@
-# Unit tests for the parts that can be checked without a headset or microphone.
+# Unit tests for the parts that can be checked without a headset.
 #   godot --headless --xr-mode off --path . --script res://tools/self_tests.gd
 extends SceneTree
 
@@ -13,7 +13,6 @@ func check(cond: bool, msg: String) -> void:
 
 func _init() -> void:
 	_test_calibration()
-	_test_voice()
 	print("failures: ", failures)
 	quit(failures)
 
@@ -45,65 +44,3 @@ func _test_calibration() -> void:
 	var back := g.to_head_angles(g.from_head_angles(a))
 	check(back.distance_to(a) < 0.01, "head-angle conversion round-trips")
 	g.free()
-
-
-func _fake_word(word: String, frames: int, gain: float) -> Array:
-	# 12 log-band energies per frame. "fire": soft f-hiss, then a vowel glide.
-	# "ice": vowel first, then a strong high-frequency s-hiss at the end.
-	var out: Array = []
-	for i in frames:
-		var u := float(i) / frames
-		var f := PackedFloat32Array()
-		f.resize(12)
-		for b in 12:
-			var e := -5.0
-			if word == "fire":
-				if u < 0.2:
-					e = -3.2 if b >= 6 else -4.5
-				else:
-					var formant := lerpf(3.0, 6.0, u)
-					e = -1.0 - 0.6 * absf(b - formant)
-			else:
-				if u < 0.65:
-					var formant2 := lerpf(4.0, 7.0, u / 0.65)
-					e = -1.0 - 0.6 * absf(b - formant2)
-				else:
-					e = -1.5 if b >= 8 else -4.5
-			f[b] = e + gain + randf_range(-0.25, 0.25)
-		out.append(f)
-	return out
-
-
-func _test_voice() -> void:
-	seed(3)
-	var v := VoiceCommands.new()
-	v.templates = {}
-	for w in ["fire", "ice"]:
-		for k in 3:
-			v.templates.get_or_add(w, []).append(VoiceCommands.normalize(_fake_word(w, randi_range(18, 35), randf_range(-1, 1))))
-	v._update_threshold()
-	var correct := 0
-	var total := 0
-	var t0 := Time.get_ticks_usec()
-	for w in ["fire", "ice"]:
-		for k in 10:
-			var seq := VoiceCommands.normalize(_fake_word(w, randi_range(14, 45), randf_range(-1.5, 1.5)))
-			var r := v.classify(seq)
-			total += 1
-			if r.word == w:
-				correct += 1
-	var ms := (Time.get_ticks_usec() - t0) / 1000.0 / total
-	print("  voice: %d/%d correct, %.1f ms per utterance, threshold %.2f" % [correct, total, ms, v.accept_threshold])
-	check(correct >= total - 1, "trained matcher recognises synthetic fire/ice")
-	check(ms < 15.0, "classification is fast enough for a VR frame budget")
-	# Untrained heuristic: 'ice' ends in a hiss.
-	var h := VoiceCommands.new()
-	h.templates = {}
-	var hi := 0
-	for w in ["fire", "ice"]:
-		for k in 5:
-			if h.classify(VoiceCommands.normalize(_fake_word(w, 30, 0.0))).word == w:
-				hi += 1
-	check(hi >= 8, "untrained heuristic gets most synthetic words right (%d/10)" % hi)
-	v.free()
-	h.free()

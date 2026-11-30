@@ -1,32 +1,24 @@
 extends Node3D
 ## FIRE & ICE PANDA - a panda throws fireballs and snowballs at you. Look at a
-## ball and say the opposite element: "FIRE" melts a snowball, "ICE" puts out
-## a fireball. Say the same element and the ball grows and speeds up.
-## Your eyes choose the target, your voice chooses the spell.
-##
-## First run: quick voice training (say each word 3 times). Backup controls:
-## A/X = fire, B/Y = ice (desktop: F / I).
+## ball and pull a trigger: LEFT trigger shoots fire (melts snowballs), RIGHT
+## trigger shoots ice (puts out fireballs). Your eyes choose the target; the
+## controller only chooses the element. Wrong element: the ball grows and
+## speeds up. Desktop: F = fire, I = ice.
 
 const ID := "fireice"
 const TITLE := "Fire & Ice Panda"
-const BLURB := "Look at a ball and say\nFIRE to melt snowballs,\nICE to put out fireballs."
+const BLURB := "Look at a ball and pull:\nLEFT trigger = fire (melts snow)\nRIGHT trigger = ice (douses fire)"
 
 const PANDA_DIST := 5.0
 const BALL_RADIUS := 0.12
-const TRAIN_REPS := 3
 
 var ctx
 var gaze: Gaze
-var voice: VoiceCommands
 var center: Vector3
 var base_yaw: float
-var state := "setup"   # train | ready | play
-var train_word := ""
-var train_count := 0
+var state := "intro"   # intro | play
 var setup_panel: GazePanel
-var setup_cards: Array[GazePanel] = []
 var state_time := 0.0
-var last_heard := ""
 
 var panda: Node3D
 var panda_body: Node3D
@@ -44,6 +36,8 @@ var time := 0.0
 var score := 0
 var lives := 3
 var combo := 0
+var last_shot := ""
+var beams: Array = []
 var hurt: MeshInstance3D
 var hurt_flash := 0.0
 var glow_tex: GradientTexture2D
@@ -54,13 +48,8 @@ var white: StandardMaterial3D
 func start(p_ctx) -> void:
 	ctx = p_ctx
 	gaze = ctx.gaze
-	voice = ctx.voice
 	center = gaze.head_origin
 	base_yaw = UI.yaw_of(gaze.head_dir)
-	voice.start()
-	voice.heard.connect(_on_heard)
-	voice.rejected.connect(_on_rejected)
-	voice.utterance_captured.connect(_on_utterance)
 
 	glow_tex = GradientTexture2D.new()
 	var grad := Gradient.new()
@@ -83,97 +72,18 @@ func start(p_ctx) -> void:
 
 	_build_panda()
 
-	setup_panel = GazePanel.new(Vector2(1.2, 0.4), "", 34)
+	setup_panel = GazePanel.new(Vector2(1.2, 0.36), "LEFT trigger = FIRE  (melts snowballs)\nRIGHT trigger = ICE  (puts out fireballs)\nLook at the ball you want to hit.", 32)
 	add_child(setup_panel)
 	setup_panel.global_position = UI.place(center, base_yaw, 0, 9, 2.0)
 	setup_panel.look_at(center, Vector3.UP, true)
 
-	if voice.is_trained():
-		_enter_ready()
-	else:
-		_enter_train("fire")
-
-
-func stop() -> void:
-	voice.training_word = ""
-	if voice.heard.is_connected(_on_heard):
-		voice.heard.disconnect(_on_heard)
-		voice.rejected.disconnect(_on_rejected)
-		voice.utterance_captured.disconnect(_on_utterance)
-	voice.stop()
-
-
-# ---------------------------------------------------------------- setup flow
-
-func _enter_train(word: String) -> void:
-	_clear_setup_cards()
-	state = "train"
-	state_time = 0.0
-	train_word = word
-	train_count = 0
-	voice.training_word = word
-	setup_panel.visible = true
-	_update_setup_text()
-
-
-func _enter_ready() -> void:
-	_clear_setup_cards()
-	state = "ready"
-	state_time = 0.0
-	voice.training_word = ""
-	setup_panel.visible = true
-	_update_setup_text()
-	var start_card := GazePanel.new(Vector2(0.45, 0.16), "Start", 36)
-	var retrain := GazePanel.new(Vector2(0.45, 0.16), "Retrain voice", 30)
-	for pair in [[start_card, -7.0, _start_play], [retrain, 7.0, func(): _enter_train("fire")]]:
-		var c: GazePanel = pair[0]
-		ctx.add_card(self, c, 1.0, pair[2])
-		c.global_position = UI.place(center, base_yaw, pair[1], -2.0, 2.0)
-		c.look_at(center, Vector3.UP, true)
-		setup_cards.append(c)
-
-
-func _clear_setup_cards() -> void:
-	for c in setup_cards:
-		ctx.remove_card(c)
-	setup_cards.clear()
-
-
-func _update_setup_text() -> void:
-	var mic := ""
-	if state_time > 4.0 and not voice.mic_has_signal():
-		mic = "\nNo microphone signal: set Windows' default mic to the headset's.\nOr use A/X = fire, B/Y = ice."
-	if state == "train":
-		setup_panel.set_text("Voice training\nSay \"%s\" clearly  (%d / %d)%s" % [train_word.to_upper(), train_count, TRAIN_REPS, mic])
-	elif state == "ready":
-		var h := "Say FIRE or ICE to test." if last_heard == "" else "Heard: %s" % last_heard
-		setup_panel.set_text("Look at a ball and say the opposite.\n%s%s" % [h, mic])
-
-
-func _on_utterance(_features: Array) -> void:
-	if state != "train":
-		return
-	train_count += 1
-	ctx.sfx.play("tick")
-	if train_count >= TRAIN_REPS:
-		if train_word == "fire":
-			_enter_train("ice")
-		else:
-			voice.training_word = ""
-			print("[fireice] voice trained. threshold=%.2f" % voice.accept_threshold)
-			_enter_ready()
-	else:
-		_update_setup_text()
-
 
 func _start_play() -> void:
-	_clear_setup_cards()
 	setup_panel.visible = false
 	state = "play"
 	time = 0.0
-	throw_timer = 1.5
-	ctx.sfx.play("start")
-	print("[fireice] play (voice trained: %s)" % voice.is_trained())
+	throw_timer = 1.0
+	print("[fireice] play")
 
 
 # ---------------------------------------------------------------- panda
@@ -366,37 +276,18 @@ func _hit(b: Dictionary) -> void:
 
 # ---------------------------------------------------------------- commands
 
-func on_button(button: String) -> bool:
-	match button:
-		"ax_button":
-			_command("fire")
-			return true
-		"by_button":
-			_command("ice")
-			return true
-	return false
+func on_button(button: String, hand: String) -> bool:
+	if button != "trigger_click":
+		return false
+	_command("fire" if hand == "left_hand" else "ice", hand)
+	return true
 
 
-func _on_heard(word: String, _confidence: float) -> void:
-	last_heard = word.to_upper()
-	if state == "ready":
-		_update_setup_text()
-		ctx.sfx.play("tick")
-	elif state == "play":
-		_command(word)
-
-
-func _on_rejected(reason: String) -> void:
-	if state == "play" or state == "ready":
-		last_heard = "?"
-		print("[fireice] voice rejected: ", reason)
-
-
-func _command(word: String) -> void:
+func _command(word: String, hand: String) -> void:
 	if state != "play":
 		return
-	last_heard = word.to_upper()
-	# Target: the ball you've been looking at (eyes pick, voice fires).
+	last_shot = word.to_upper()
+	# Target: the ball you have been looking at (eyes pick, the trigger fires).
 	var target: Dictionary = {}
 	var best := -INF
 	for b in balls:
@@ -413,8 +304,11 @@ func _command(word: String) -> void:
 				min_ang = a
 				target = b
 	if target.is_empty():
-		print("[fireice] %s, but not looking at a ball" % word)
+		# Nothing under your gaze: shoot where you're looking anyway.
+		_beam(ctx.hand_position(hand), gaze.point_at(4.0), word)
+		ctx.sfx.play("tick")
 		return
+	_beam(ctx.hand_position(hand), _ball_pos(target), word)
 	var correct: bool = (word == "fire" and target.kind == "snow") or (word == "ice" and target.kind == "fire")
 	if correct:
 		combo += 1
@@ -434,6 +328,26 @@ func _command(word: String) -> void:
 		target.dur = target.t + remaining * 0.7
 		ctx.sfx.play("bad")
 		print("[fireice] wrong element: %s on a %s ball" % [word, target.kind])
+
+
+func _beam(from: Vector3, to: Vector3, word: String) -> void:
+	# A quick streak from the controller to the target, fading over 0.25 s.
+	var im := ImmediateMesh.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = im
+	var col := Color(1.0, 0.5, 0.1, 1.0) if word == "fire" else Color(0.55, 0.9, 1.0, 1.0)
+	var m := UI.unshaded(col)
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mi.material_override = m
+	add_child(mi)
+	var view := (from + to) * 0.5 - gaze.head_origin
+	var side := (to - from).cross(view).normalized() * 0.012
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for p in [from, to]:
+		im.surface_add_vertex(p - side)
+		im.surface_add_vertex(p + side)
+	im.surface_end()
+	beams.append({"node": mi, "mat": m, "t": 0.0})
 
 
 func _burst(b: Dictionary) -> void:
@@ -484,17 +398,25 @@ func tick(delta: float) -> void:
 	var hm := hurt.material_override as StandardMaterial3D
 	hm.albedo_color.a = hurt_flash * 0.45
 
-	if state == "train" or state == "ready":
-		if int(state_time * 2.0) != int((state_time - delta) * 2.0):
-			_update_setup_text()
-		var meter := int(clampf((voice.level_db - voice.noise_db) / 3.0, 0.0, 12.0))
-		ctx.set_hud("mic " + "|".repeat(meter))
+	for i in range(beams.size() - 1, -1, -1):
+		var bm: Dictionary = beams[i]
+		bm.t += delta
+		var c: Color = bm.mat.albedo_color
+		bm.mat.albedo_color = Color(c.r, c.g, c.b, maxf(0.0, 1.0 - bm.t / 0.25))
+		if bm.t >= 0.25:
+			bm.node.queue_free()
+			beams.remove_at(i)
+
+	if state == "intro":
 		panda_body.position.y = absf(sin(state_time * 3.0)) * 0.03
+		ctx.set_hud("get ready…")
+		if state_time > 4.0:
+			_start_play()
 		return
 
 	time += delta
 	_update_throw(delta)
 	_update_balls(delta)
-	ctx.set_hud("%d   lives %d   combo x%d\nheard: %s" % [score, lives, combo, last_heard if last_heard != "" else "-"])
+	ctx.set_hud("%d   lives %d   combo x%d\nlast shot: %s" % [score, lives, combo, last_shot if last_shot != "" else "-"])
 	if lives <= 0:
 		ctx.finish_game(score, "The panda wins this round.\nYou lasted %d seconds." % int(time))
