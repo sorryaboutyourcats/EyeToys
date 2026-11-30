@@ -24,7 +24,9 @@ var idx := -1
 var state := "wait"
 var t := 0.0
 var samples: Array[float] = []
+var offsets: Array[Vector2] = []
 var point_sum := Vector3.ZERO
+var all_offsets: Array[Vector2] = []
 var errors: Array[float] = []
 var target: MeshInstance3D
 var target_mat: StandardMaterial3D
@@ -67,6 +69,7 @@ func _next() -> void:
 	state = "wait"
 	t = 0.0
 	samples.clear()
+	offsets.clear()
 	point_sum = Vector3.ZERO
 	ctx.sfx.play("tick")
 
@@ -95,16 +98,23 @@ func tick(delta: float) -> void:
 				t = 0.0
 		"sample":
 			samples.append(err)
+			offsets.append(gaze.to_head_angles(gaze.dir) - gaze.to_head_angles(target.position - gaze.origin))
 			point_sum += gaze.point_at(DIST)
 			ring.set_progress(t / SAMPLE)
 			if t >= SAMPLE:
-				var mean := 0.0
-				for e in samples:
-					mean += e
-				mean /= samples.size()
+				# Median, not mean: a blink mid-sample shouldn't ruin the dot.
+				var mean := CalibFit.median(samples)
+				var ox: Array = []
+				var oy: Array = []
+				for o in offsets:
+					ox.append(o.x)
+					oy.append(o.y)
+				var off := Vector2(CalibFit.median(ox), CalibFit.median(oy))
+				all_offsets.append(off)
 				errors.append(mean)
 				var g := _current()
-				print("[gazetest] dot yaw=%d pitch=%d error=%.2f deg (source=%s)" % [g[0], g[1], mean, gaze.source])
+				print("[gazetest] dot yaw=%d pitch=%d error=%.2f deg, gaze reads yaw %+.1f pitch %+.1f (source=%s%s)" % [
+					g[0], g[1], mean, off.x, off.y, gaze.source, ", calibrated" if gaze.calib_enabled and gaze.has_calibration() else ""])
 				_drop_marker(point_sum / samples.size(), mean)
 				ctx.sfx.play("pop", idx + 1)
 				_next()
@@ -142,6 +152,11 @@ func _finish() -> void:
 		mean += e
 		worst = maxf(worst, e)
 	mean /= valid.size()
-	print("[gazetest] SUMMARY source=%s mean=%.2f deg worst=%.2f deg missed=%d" % [gaze.source, mean, worst, missed])
+	var bias := Vector2.ZERO
+	for o in all_offsets:
+		bias += o
+	bias /= maxf(all_offsets.size(), 1)
+	print("[gazetest] SUMMARY source=%s calibrated=%s mean=%.2f deg worst=%.2f deg missed=%d avg bias yaw %+.1f pitch %+.1f" % [
+		gaze.source, gaze.calib_enabled and gaze.has_calibration(), mean, worst, missed, bias.x, bias.y])
 	var score := int(round(clampf(100.0 - mean * 20.0, 0.0, 100.0)))
 	ctx.finish_game(score, "Average error %.1f° (worst %.1f°)\n%d missed · source: %s" % [mean, worst, missed, gaze.label()])

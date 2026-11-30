@@ -7,13 +7,19 @@ extends Node3D
 ## C = cursor on/off, B = next background.
 
 const GAMES := [
-	preload("res://scripts/games/orb_pop.gd"),
 	preload("res://scripts/games/gaze_test.gd"),
+	preload("res://scripts/games/calibrate.gd"),
+	preload("res://scripts/games/orb_pop.gd"),
+	preload("res://scripts/games/fire_ice.gd"),
+	preload("res://scripts/games/stare_bloom.gd"),
 ]
 
 var gaze: Gaze
 var sfx: Sfx
+var voice: VoiceCommands
 var backgrounds: SplatBackgrounds
+var environment: Environment
+var passthrough_active := false
 var xr_interface: XRInterface
 var xr_origin: XROrigin3D
 var xr_camera: XRCamera3D
@@ -27,7 +33,9 @@ var status_panel: GazePanel
 var bg_card: GazePanel
 var cursor: DwellRing
 var cursor_on := true
+var cursor_hidden_by_game := false
 var cards: Array[GazePanel] = []
+var calib_card: GazePanel
 
 var mode := "menu"  # menu | game | result
 var game: Node3D = null
@@ -44,6 +52,8 @@ func _ready() -> void:
 	add_child(gaze)
 	sfx = Sfx.new()
 	add_child(sfx)
+	voice = VoiceCommands.new()
+	add_child(voice)
 	_build_world()
 	_setup_xr()
 	backgrounds = SplatBackgrounds.new()
@@ -55,6 +65,13 @@ func _ready() -> void:
 	print("[app] log file: ", ProjectSettings.globalize_path("user://logs/godot.log"))
 	if autotest:
 		_run_autotest()
+	# Dev shortcut: godot --path . -- --start=fireice  (any game ID)
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--start="):
+			var id := arg.trim_prefix("--start=")
+			for g in GAMES:
+				if g.ID == id:
+					start_game.call_deferred(g)
 
 
 # ---------------------------------------------------------------- XR / cameras
@@ -112,11 +129,18 @@ func _on_session_begun() -> void:
 
 
 func _on_controller_button(button: String, _hand: String) -> void:
+	if _forward_button(button):
+		return
 	match button:
 		"trigger_click", "select_button", "ax_button":
 			on_action()
 		"grip_click", "by_button", "menu_button":
 			show_menu()
+
+
+## Lets the running game claim a button first (e.g. A/X = fire, B/Y = ice).
+func _forward_button(button: String) -> bool:
+	return mode == "game" and game != null and game.has_method("on_button") and game.on_button(button)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -125,6 +149,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ESCAPE: show_menu()
+			KEY_F: _forward_button("ax_button")
+			KEY_I: _forward_button("by_button")
 			KEY_C: cursor_on = not cursor_on
 			KEY_B: backgrounds.cycle()
 
@@ -139,6 +165,7 @@ func _build_world() -> void:
 	env.ambient_light_color = Color(0.6, 0.65, 0.8)
 	env.ambient_light_energy = 0.6
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	environment = env
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -205,42 +232,55 @@ func _build_menu() -> void:
 	add_child(result_root)
 
 	var title := GazePanel.new(Vector2(1.6, 0.3), "EYE GAMES\nLook at a card for 1 second (or look + trigger)", 44, Color(0, 0, 0, 0))
-	title.position = Vector3(0, 2.12, -2.2)
+	title.position = Vector3(0, 2.2, -2.2)
 	menu.add_child(title)
 
 	status_panel = GazePanel.new(Vector2(1.2, 0.11), "", 30, Color(0.04, 0.05, 0.07, 0.6))
-	status_panel.position = Vector3(0, 1.86, -2.2)
+	status_panel.position = Vector3(0, 1.96, -2.2)
 	menu.add_child(status_panel)
 
-	# Game cards: kept within about ±20° so the eyes can reach them without turning.
-	var n := GAMES.size()
-	for i in n:
-		var g: GDScript = GAMES[i]
-		var card := GazePanel.new(Vector2(0.7, 0.5), "", 32)
-		card.position = Vector3((i - (n - 1) / 2.0) * 0.78, 1.5, -2.15)
-		card.set_meta("game", g)
-		_add_card(menu, card, 1.0, start_game.bind(g))
-		card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+	# Game cards in two rows, kept within about ±20° so the eyes reach them without turning.
+	var rows := [GAMES.slice(0, 3), GAMES.slice(3)]
+	for r in rows.size():
+		var row: Array = rows[r]
+		for i in row.size():
+			var g: GDScript = row[i]
+			var card := GazePanel.new(Vector2(0.64, 0.4), "", 28)
+			card.position = Vector3((i - (row.size() - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
+			card.set_meta("game", g)
+			_add_card(menu, card, 1.0, start_game.bind(g))
+			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
 
-	bg_card = GazePanel.new(Vector2(0.55, 0.16), "Background:\nnone", 30)
-	bg_card.position = Vector3(-0.62, 1.1, -2.0)
-	_add_card(menu, bg_card, 0.8, func(): backgrounds.cycle())
-	bg_card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
-
-	var cursor_card := GazePanel.new(Vector2(0.5, 0.16), "Cursor: ON", 30)
-	cursor_card.position = Vector3(0, 1.1, -2.0)
-	_add_card(menu, cursor_card, 0.8, func():
+	var toggles := []
+	bg_card = GazePanel.new(Vector2(0.44, 0.15), "Background:\nnone", 26)
+	toggles.append([bg_card, func(): backgrounds.cycle()])
+	var cursor_card := GazePanel.new(Vector2(0.44, 0.15), "Cursor: ON", 26)
+	toggles.append([cursor_card, func():
 		cursor_on = not cursor_on
-		cursor_card.set_text("Cursor: %s" % ("ON" if cursor_on else "OFF")))
-	cursor_card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
-
-	var gaze_card := GazePanel.new(Vector2(0.55, 0.16), "Gaze: auto", 30)
-	gaze_card.position = Vector3(0.62, 1.1, -2.0)
-	_add_card(menu, gaze_card, 0.8, func():
+		cursor_card.set_text("Cursor: %s" % ("ON" if cursor_on else "OFF"))])
+	var gaze_card := GazePanel.new(Vector2(0.44, 0.15), "Gaze: auto", 26)
+	toggles.append([gaze_card, func():
 		gaze.force_head = not gaze.force_head
 		print("[gaze] force_head=", gaze.force_head)
-		gaze_card.set_text("Gaze: %s" % ("HEAD (forced)" if gaze.force_head else "auto")))
-	gaze_card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+		gaze_card.set_text("Gaze: %s" % ("HEAD (forced)" if gaze.force_head else "auto"))])
+	calib_card = GazePanel.new(Vector2(0.44, 0.15), "", 26)
+	toggles.append([calib_card, func():
+		gaze.calib_enabled = not gaze.calib_enabled
+		print("[calib] enabled=", gaze.calib_enabled)
+		_refresh_calib_card()])
+	for i in toggles.size():
+		var c: GazePanel = toggles[i][0]
+		c.position = Vector3((i - (toggles.size() - 1) / 2.0) * 0.5, 0.8, -2.0)
+		_add_card(menu, c, 0.8, toggles[i][1])
+		c.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+	_refresh_calib_card()
+
+
+func _refresh_calib_card() -> void:
+	if not gaze.has_calibration():
+		calib_card.set_text("Calibration:\nnot done")
+	else:
+		calib_card.set_text("Calibration:\n%s" % ("ON" if gaze.calib_enabled else "OFF"))
 
 
 func _add_card(parent: Node3D, card: GazePanel, dwell_time: float, on_select: Callable) -> void:
@@ -250,11 +290,25 @@ func _add_card(parent: Node3D, card: GazePanel, dwell_time: float, on_select: Ca
 	cards.append(card)
 
 
+## For games: register a gaze card that lives inside the game.
+func add_card(parent: Node3D, card: GazePanel, dwell_time: float, on_select: Callable) -> void:
+	_add_card(parent, card, dwell_time, on_select)
+	_reset_card(card, 0.5)
+
+
+func remove_card(card: GazePanel) -> void:
+	cards.erase(card)
+	if is_instance_valid(card):
+		card.queue_free()
+
+
 func _refresh_game_cards() -> void:
 	for c in cards:
 		if c.has_meta("game"):
 			var g: GDScript = c.get_meta("game")
-			c.set_text("%s\n%s\nbest: %d" % [g.TITLE, g.BLURB, UI.get_best(g.ID)])
+			var endless: bool = g.get_script_constant_map().get("ENDLESS", false)
+			c.set_text("%s\n%s%s" % [g.TITLE, g.BLURB, "" if endless else "\nbest: %d" % UI.get_best(g.ID)])
+	_refresh_calib_card()
 
 
 func _face_player(group: Node3D) -> void:
@@ -273,11 +327,15 @@ func show_menu() -> void:
 
 
 func _reset_cards(delay: float) -> void:
-	var now := Time.get_ticks_msec() / 1000.0
 	for c in cards:
-		c.dwell = 0.0
-		c.ring.set_progress(0.0)
-		c.enabled_at = now + delay
+		_reset_card(c, delay)
+
+
+func _reset_card(c: GazePanel, delay: float) -> void:
+	c.dwell = 0.0
+	c.ring.set_progress(0.0)
+	c.enabled_at = Time.get_ticks_msec() / 1000.0 + delay
+	c.set_meta("needs_release", false)
 
 
 # ---------------------------------------------------------------- games
@@ -289,8 +347,12 @@ func start_game(g: GDScript) -> void:
 	mode = "game"
 	menu.visible = false
 	hud.visible = true
-	hud.global_position = gaze.head_origin + Vector3(0, -0.5, -1.4)
+	hud.global_position = gaze.head_origin + Vector3(0, -0.66, -1.4)
 	current_game = g
+	var consts := g.get_script_constant_map()
+	cursor_hidden_by_game = consts.get("HIDE_CURSOR", false)
+	if consts.get("PASSTHROUGH", false):
+		set_passthrough(true)
 	game = g.new()
 	add_child(game)
 	game.start(self)
@@ -336,18 +398,56 @@ func finish_game(score: int, detail: String) -> void:
 
 func _clear_game() -> void:
 	if game:
+		if game.has_method("stop"):
+			game.stop()
+		for c in cards.duplicate():
+			if game.is_ancestor_of(c):
+				cards.erase(c)
 		game.queue_free()
 		game = null
+	cursor_hidden_by_game = false
+	if passthrough_active:
+		set_passthrough(false)
 	for c in result_root.get_children():
 		cards.erase(c)
 		c.queue_free()
 
 
+# ---------------------------------------------------------------- passthrough
+
+## Switch the headset to camera passthrough (alpha blend). Returns whether it worked.
+func set_passthrough(on: bool) -> bool:
+	if not gaze.xr_active:
+		passthrough_active = false
+		return false
+	var modes: Array = xr_interface.get_supported_environment_blend_modes()
+	if on:
+		print("[passthrough] supported blend modes: ", modes, " (0=opaque 1=additive 2=alpha)")
+		if XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in modes:
+			xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND
+			get_viewport().transparent_bg = true
+			environment.background_mode = Environment.BG_COLOR
+			environment.background_color = Color(0, 0, 0, 0)
+			passthrough_active = true
+		else:
+			push_warning("[passthrough] alpha-blend passthrough not offered by this runtime")
+			passthrough_active = false
+	else:
+		xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+		get_viewport().transparent_bg = false
+		environment.background_color = Color(0.055, 0.065, 0.09)
+		passthrough_active = false
+	for p in env_props:
+		p.visible = not passthrough_active and backgrounds.splat_node == null
+	if backgrounds.splat_node:
+		backgrounds.splat_node.visible = not passthrough_active
+	print("[passthrough] active=", passthrough_active)
+	return passthrough_active
+
+
 # ---------------------------------------------------------------- selection
 
 func on_action() -> void:
-	if mode == "game":
-		return
 	var now := Time.get_ticks_msec() / 1000.0
 	for c in cards:
 		if c.is_visible_in_tree() and now >= c.enabled_at and _card_hit(c):
@@ -376,12 +476,19 @@ func _update_cards(delta: float) -> void:
 		if not c.is_visible_in_tree():
 			continue
 		var looking := now >= c.enabled_at and _card_hit(c)
+		# After a card fires, it waits until you look away before it can fire again.
+		if c.get_meta("needs_release", false):
+			if not looking:
+				c.set_meta("needs_release", false)
+			c.set_hover(looking)
+			continue
 		c.dwell = c.dwell + delta if looking else maxf(0.0, c.dwell - delta * 3.0)
 		c.ring.set_progress(c.dwell / c.dwell_time)
 		c.set_hover(looking)
 		if c.dwell >= c.dwell_time:
 			c.dwell = 0.0
 			c.ring.set_progress(0.0)
+			c.set_meta("needs_release", true)
 			sfx.play("tick")
 			c.on_select.call()
 			return  # selection may rebuild the card list
@@ -404,8 +511,8 @@ func _process(delta: float) -> void:
 		if mode == "menu":
 			_face_player(menu)
 
-	cursor.visible = cursor_on
-	if cursor_on:
+	cursor.visible = cursor_on and not cursor_hidden_by_game
+	if cursor.visible:
 		cursor.global_position = gaze.point_at(1.5)
 		cursor.look_at(gaze.origin, Vector3.UP, true)
 		var col := Color(0.49, 0.95, 1.0, 0.7) if gaze.source == "eyes" else Color(1, 1, 1, 0.55)
@@ -413,12 +520,11 @@ func _process(delta: float) -> void:
 
 	if mode == "game" and game:
 		game.tick(delta)
-	else:
-		_update_cards(delta)
+	_update_cards(delta)
 
 	if hud.visible:
 		var fwd := Vector3(gaze.head_dir.x, 0, gaze.head_dir.z).normalized()
-		var target := gaze.head_origin + fwd * 1.4 + Vector3(0, -0.5, 0)
+		var target := gaze.head_origin + fwd * 1.4 + Vector3(0, -0.66, 0)
 		hud.global_position = hud.global_position.lerp(target, 1.0 - exp(-delta * 3.0))
 		hud.look_at(gaze.head_origin, Vector3.UP, true)
 
@@ -445,7 +551,14 @@ func _run_autotest() -> void:
 	for g in GAMES:
 		start_game(g)
 		await get_tree().create_timer(2.0).timeout
-		finish_game(1, "autotest")
+		if g.ID == "fireice":
+			game._start_play()
+			await get_tree().create_timer(6.0).timeout
+			_forward_button("ax_button")
+			_forward_button("by_button")
+			await get_tree().create_timer(4.0).timeout
+		if mode == "game" and not g.get_script_constant_map().get("ENDLESS", false):
+			finish_game(1, "autotest")
 		await get_tree().create_timer(0.3).timeout
 		show_menu()
 	for i in backgrounds.files.size() + 1:
