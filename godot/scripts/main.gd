@@ -6,21 +6,31 @@ extends Node3D
 ## Desktop (no headset): mouse = gaze, click = select, A/D = turn, Esc = menu,
 ## C = cursor on/off, B = next background.
 
-const GAMES := [
-	preload("res://scripts/games/gaze_test.gd"),
+## Main page: the polished games plus utilities. Everything else lives under "Archive".
+const MAIN_GAMES := [
+	preload("res://scripts/games/lane_racer.gd"),
+	preload("res://scripts/games/beat_tunnel.gd"),
+	preload("res://scripts/games/funny_face.gd"),
 	preload("res://scripts/games/calibrate.gd"),
+]
+const ARCHIVE_GAMES := [
+	preload("res://scripts/games/gaze_test.gd"),
 	preload("res://scripts/games/orb_pop.gd"),
 	preload("res://scripts/games/fire_ice.gd"),
 	preload("res://scripts/games/stare_bloom.gd"),
 	preload("res://scripts/games/eye_reader.gd"),
-	preload("res://scripts/games/funny_face.gd"),
 ]
+var GAMES: Array = MAIN_GAMES + ARCHIVE_GAMES
 
 var gaze: Gaze
 var sfx: Sfx
 var controllers := {}  # "left_hand"/"right_hand" -> XRController3D
 var backgrounds: SplatBackgrounds
 var environment: Environment
+var osc: OscReceiver           # shared: SteamVR eyelid data over OSC (one listener for all games)
+var menu_main: Node3D
+var menu_archive: Node3D
+var _env_defaults := {}
 var passthrough_active := false
 var xr_interface: XRInterface
 var xr_origin: XROrigin3D
@@ -54,6 +64,8 @@ func _ready() -> void:
 	add_child(gaze)
 	sfx = Sfx.new()
 	add_child(sfx)
+	osc = OscReceiver.new()
+	add_child(osc)
 	_build_world()
 	_setup_xr()
 	backgrounds = SplatBackgrounds.new()
@@ -196,6 +208,8 @@ func _build_world() -> void:
 	env.ambient_light_energy = 0.6
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	environment = env
+	_env_defaults = {"background_color": env.background_color, "glow_enabled": env.glow_enabled,
+		"ambient_light_energy": env.ambient_light_energy}
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -269,17 +283,47 @@ func _build_menu() -> void:
 	status_panel.position = Vector3(0, 1.96, -2.2)
 	menu.add_child(status_panel)
 
-	# Game cards in two rows, kept within about ±20° so the eyes reach them without turning.
-	var rows := [GAMES.slice(0, 4), GAMES.slice(4)]
-	for r in rows.size():
-		var row: Array = rows[r]
+	# Two pages: main (new games + Funny Face + Calibrate + Archive) and archive.
+	# Cards stay within about ±20° so the eyes reach them without turning.
+	menu_main = Node3D.new()
+	menu.add_child(menu_main)
+	menu_archive = Node3D.new()
+	menu.add_child(menu_archive)
+	menu_archive.visible = false
+
+	var main_rows := [MAIN_GAMES.slice(0, 3), MAIN_GAMES.slice(3)]
+	for r in main_rows.size():
+		var row: Array = main_rows[r]
+		var n := row.size() + (1 if r == 1 else 0)   # second row also holds the Archive card
 		for i in row.size():
 			var g: GDScript = row[i]
-			var card := GazePanel.new(Vector2(0.58, 0.38), "", 25)
-			card.position = Vector3((i - (row.size() - 1) / 2.0) * 0.62, 1.6 - r * 0.44, -2.15)
+			var card := GazePanel.new(Vector2(0.64, 0.4), "", 26)
+			card.position = Vector3((i - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
 			card.set_meta("game", g)
-			_add_card(menu, card, 1.0, start_game.bind(g))
+			_add_card(menu_main, card, 1.0, start_game.bind(g))
 			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+		if r == 1:
+			var arch := GazePanel.new(Vector2(0.64, 0.4), "Archive\n\nEarlier experiments:\nGaze Test, Orb Pop, Fire & Ice,\nStare Bloom, Eye Reader", 26)
+			arch.position = Vector3((n - 1 - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
+			_add_card(menu_main, arch, 1.0, func(): _show_page("archive"))
+			arch.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+
+	var arch_rows := [ARCHIVE_GAMES.slice(0, 3), ARCHIVE_GAMES.slice(3)]
+	for r in arch_rows.size():
+		var row: Array = arch_rows[r]
+		var n := row.size() + (1 if r == 1 else 0)
+		for i in row.size():
+			var g: GDScript = row[i]
+			var card := GazePanel.new(Vector2(0.64, 0.4), "", 25)
+			card.position = Vector3((i - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
+			card.set_meta("game", g)
+			_add_card(menu_archive, card, 1.0, start_game.bind(g))
+			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+		if r == 1:
+			var back := GazePanel.new(Vector2(0.64, 0.4), "< Back", 40)
+			back.position = Vector3((n - 1 - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
+			_add_card(menu_archive, back, 0.8, func(): _show_page("main"))
+			back.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
 
 	var toggles := []
 	bg_card = GazePanel.new(Vector2(0.44, 0.15), "Background:\nnone", 26)
@@ -304,6 +348,12 @@ func _build_menu() -> void:
 		_add_card(menu, c, 0.8, toggles[i][1])
 		c.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
 	_refresh_calib_card()
+
+
+func _show_page(page: String) -> void:
+	menu_main.visible = page == "main"
+	menu_archive.visible = page == "archive"
+	_reset_cards(0.4)
 
 
 func _refresh_calib_card() -> void:
@@ -352,6 +402,8 @@ func show_menu() -> void:
 	menu.visible = true
 	hud.visible = false
 	_refresh_game_cards()
+	if current_game == null or current_game in MAIN_GAMES:
+		_show_page("main")
 	_face_player(menu)
 	_reset_cards(0.6)
 
@@ -440,9 +492,54 @@ func _clear_game() -> void:
 	cursor_hidden_by_game = false
 	if passthrough_active:
 		set_passthrough(false)
+	set_rig_offset(Vector3.ZERO)
+	for k in _env_defaults:
+		environment.set(k, _env_defaults[k])
+	set_env_props_visible(backgrounds.splat_node == null)
 	for c in result_root.get_children():
 		cards.erase(c)
 		c.queue_free()
+
+
+# ---------------------------------------------------------------- helpers for games
+
+## Move the player's rig (XR origin, or the desktop camera) by an offset, e.g. to
+## follow a car sideways. Reset to zero when the game ends.
+func set_rig_offset(offset: Vector3) -> void:
+	xr_origin.position = offset
+	desktop_camera.position = Vector3(0, 1.6, 0) + offset
+
+
+func set_env_props_visible(on: bool) -> void:
+	for p in env_props:
+		p.visible = on
+
+
+func has_eyelid_data() -> bool:
+	return osc.eyelids().x >= 0.0
+
+
+## Eyelid openness per eye (1 open, 0 shut), with fallbacks:
+## - SteamVR eyelid data (OSC) when available;
+## - desktop: Space = both closed, S = squint, G = right wink, H = left wink;
+## - headset without eyelid data: both closed during tracking gaps, else open.
+func eye_openness() -> Vector2:
+	var lids := osc.eyelids()
+	if lids.x >= 0.0:
+		return lids
+	if not gaze.xr_active:
+		if Input.is_key_pressed(KEY_SPACE):
+			return Vector2(0.0, 0.0)
+		if Input.is_key_pressed(KEY_S):
+			return Vector2(0.5, 0.5)
+		if Input.is_key_pressed(KEY_G):
+			return Vector2(1.0, 0.0)
+		if Input.is_key_pressed(KEY_H):
+			return Vector2(0.0, 1.0)
+		return Vector2(1.0, 1.0)
+	if gaze.source == "eyes" and not gaze.eye_fresh and gaze.eye_gap > 0.12:
+		return Vector2(0.0, 0.0)
+	return Vector2(1.0, 1.0)
 
 
 # ---------------------------------------------------------------- passthrough

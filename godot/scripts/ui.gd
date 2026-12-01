@@ -47,3 +47,18 @@ static func _load_best() -> void:
 	if _best == null:
 		_best = ConfigFile.new()
 		_best.load("user://best.cfg")
+
+
+static var _settings: ConfigFile = null
+
+static func get_setting(section: String, key: String, default: Variant) -> Variant:
+	if _settings == null:
+		_settings = ConfigFile.new()
+		_settings.load("user://settings.cfg")
+	return _settings.get_value(section, key, default)
+
+
+static func set_setting(section: String, key: String, value: Variant) -> void:
+	get_setting(section, key, null)
+	_settings.set_value(section, key, value)
+	_settings.save("user://settings.cfg")

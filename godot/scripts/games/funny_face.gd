@@ -70,8 +70,7 @@ func start(p_ctx) -> void:
 	center = gaze.head_origin
 	start_head = gaze.head_origin
 	base_yaw = UI.yaw_of(gaze.head_dir)
-	osc = OscReceiver.new()
-	add_child(osc)
+	osc = ctx.osc
 
 	root = Node3D.new()
 	add_child(root)

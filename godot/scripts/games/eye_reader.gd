@@ -40,8 +40,7 @@ func start(p_ctx) -> void:
 	gaze = ctx.gaze
 	center = gaze.head_origin
 	base_yaw = UI.yaw_of(gaze.head_dir)
-	osc = OscReceiver.new()
-	add_child(osc)
+	osc = ctx.osc
 
 	main_panel = _panel(Vector2(1.3, 0.32), "I think you just…\n(try something)", 42, 4.0)
 	history_panel = _panel(Vector2(1.3, 0.36), "", 26, -7.0)

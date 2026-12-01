@@ -29,15 +29,24 @@ The headset's own eye-tracking calibration matters most, because the game receiv
 The in-game **Calibrate** adds a correction on top. If it makes things worse, turn it off with the **Calibration** card in the menu.
 
 ## What's in it
-| | |
+The main menu has the polished games plus Calibrate. Older experiments live under **Archive**.
+
+| Main | |
+|---|---|
+| **Lane Racer** | Eyes-only street race through night traffic. **Eyes open = gas** (squint to ease off), **both eyes closed = hard brake**, **look at a lane** to slide into it, lane by lane. Near misses give a speed kick. Option: **manual gears**, where you **wink your right eye** to shift up; shift in the green zone for a Perfect Shift. Race 4 km against the clock. Without eyelid data (see below), gas is automatic and closing your eyes brakes. Desktop: mouse = gaze, Space = brake, S = squint, G = right wink. |
+| **Beat Tunnel** | Fly through an ever-changing neon tunnel to an original EDM track. **Look at each gate** as it crosses the white ring (on the beat). **Stare at an instrument orb** (bass, percussion, lead, chords) to fade it in or out. **Tilt your head** for a filter sweep, **nod on the beat** for a groove multiplier, **close your eyes** for a reverb wash, **double blink** for a crash cymbal. A fuller mix and good hits fill the energy bar; when it's full, the **DROP** hits (8 bars, double points, new tunnel look). 64 bars per set. Desktop: mouse = gaze, Space = close eyes, N = nod. |
+| **Funny Face** | Gus copies your head and eyes; grab and stretch him with the triggers. |
+| **Calibrate** | 15 dots; fits and saves a per-user gaze correction. |
+
+| Archive | |
 |---|---|
 | **Gaze Test** | 9 dots; measures tracking error and which way it leans. |
-| **Calibrate** | 15 dots; fits and saves a per-user correction. |
-| **Orb Pop** | Look at orbs to pop them. 45 s, combos. |
-| **Fire & Ice Panda** | A panda throws fireballs and snowballs. Look at a ball and pull the **left trigger** for fire (melts snowballs) or the **right trigger** for ice (puts out fireballs). Your eyes pick the target, not the controller. The wrong element makes the ball bigger and faster. Desktop: F / I. |
-| **Stare Bloom** | Passthrough. Stare at a spot and a psychedelic bloom grows out of it (drip, twirl, ripples, kaleidoscope, melt), getting bigger and trippier the longer you stare. Each new spot gets a different style and colour family. Your eyes also draw a fading rainbow trail: move them in a circle and you draw a circle. Grip to leave. |
-| **Eye Reader** | Tells you what it thinks your eyes just did, with mirror eyes that copy yours. Every event is also logged as an `[eyes]` line. Desktop: hold Space to "close your eyes". |
-| **Funny Face** | Meet Gus, a goofy face that mirrors you: his head turns, nods, tilts and leans like your reflection, his eyes follow your eye tracking, and his eyelids copy your blinks. Point a controller at his face, nose, ears or hair and hold the trigger to grab and stretch; let go and he boings back. He reacts to your eyes: staring contests (blink and you lose), eye rolls, closed eyes, winks. Desktop: mouse = gaze and grab, hold Space = close your eyes. |
+| **Orb Pop** | Look at orbs to pop them. |
+| **Fire & Ice Panda** | Look at a ball; left trigger = fire, right trigger = ice. |
+| **Stare Bloom** | Passthrough with blooms that grow where you stare, plus an eye trail. |
+| **Eye Reader** | Says what it thinks your eyes did; shows live eyelid data. |
+
+The music in Beat Tunnel is synthesized by the game itself (`scripts/edm_synth.gd`) in about a second when the game starts. There are no audio files.
 
 ### What the eyes can register
 From the gaze direction alone, which always works:
@@ -79,6 +88,7 @@ Splats are rendered by the MIT-licensed [gdgs](https://github.com/ReconWorldLab/
 - `scripts/calib_fit.gd`: calibration fitting (affine map in head-local degrees).
 - `scripts/eye_signals.gd`: turns eye samples into events (blink, stare, glance, roll, wink, squint, ...).
 - `scripts/osc_receiver.gd`: receives SteamVR's OSC messages (eyelid openness).
+- `scripts/games/lane_racer.gd`, `scripts/games/beat_tunnel.gd`: the main games. `scripts/edm_synth.gd` renders the music stems; `scripts/engine_sound.gd` is the racer's engine.
 - `scripts/games/funny_face.gd`: Gus. The head is a soft mesh with a spring per vertex; features ride on their nearest vertex.
 - `shaders/stare_bloom.gdshader`: the bloom effect.
 - `scripts/games/`: one script per game, each with `ID`, `TITLE`, `BLURB`, `start(ctx)` and `tick(delta)`; optional `stop()`, `on_button(name, hand)`, `on_button_release(name, hand)`, and constants `PASSTHROUGH`, `ENDLESS`, `HIDE_CURSOR`.
