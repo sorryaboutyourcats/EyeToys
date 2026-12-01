@@ -32,6 +32,19 @@ const BRAKE := 30.0
 const SPAWN_Z := -330.0
 const SHIFT_GREEN := [7600.0, 8800.0]
 const JUMP_GRAVITY := 30.0
+## Lane picking: only gaze on the road between PICK_NEAR and PICK_FAR metres ahead of
+## the car (the painted zone) changes lanes. Looking further down the road, or up at
+## signs, locks the lanes (the zone turns grey) so you can look ahead freely.
+const PICK_NEAR := -3.0
+const PICK_START := 3.5       # where the painted pads begin (just past the car's nose)
+const PICK_FAR := 30.0
+const PICK_UNLOCK := 26.0     # once locked, look this close again to unlock (no flicker at the edge)
+const PICK_BAR := 4.0         # depth of the bright line that marks the end of the zone
+const TRAIL_TIME := 0.12      # seconds of light trail
+const TRAIL_MAX := 3.0        # metres, at most (it must end well before the player's view point)
+## The ramp lane (3) stays free of traffic for this far before the rails.
+const RAMP_CLEAR := 1000.0
+const RAMP_EVAC := 1250.0     # traffic starts leaving the ramp lane this far out, so it is empty by RAMP_CLEAR
 
 var ctx
 var gaze: Gaze
@@ -83,6 +96,16 @@ var fork_side := -1.0
 var lane_target := 1
 var gaze_lane := 1
 var gaze_lane_t := 0.0
+var gaze_ahead := false     # looking past the pick zone: lanes locked
+var gaze_hover := -1
+var picker: MeshInstance3D
+var picker_mesh: ImmediateMesh
+var pick_fill: Array[Color] = [Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0)]
+var pick_bar: Array[Color] = [Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0)]
+var trail: MeshInstance3D
+var trail_mesh: ImmediateMesh
+var trail_pts: Array = []   # [time, s, x, y], newest first
+var trail_clock := 0.0
 var rig_x := -1.8
 var crash_flash := 0.0
 
@@ -92,7 +115,6 @@ var queue_spawned := false
 var train_t := 0.0
 var bell_t := 0.0
 var horn_stage := 0
-var lane_marker: MeshInstance3D
 var anchor: Node3D          # follows the rig; holds the dashboard
 var dash: GazePanel
 var msg_panel: GazePanel
@@ -133,17 +155,16 @@ func start(p_ctx) -> void:
 	add_child(sky_ring)
 	anchor = Node3D.new()
 	add_child(anchor)
-	lane_marker = MeshInstance3D.new()
-	var lm := BoxMesh.new()
-	lm.size = Vector3(1.4, 0.02, 4.0)
-	lane_marker.mesh = lm
-	var lmm := StandardMaterial3D.new()
-	lmm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	lmm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	lmm.albedo_color = Color(0.3, 1.6, 2.0, 0.55)
-	lmm.disable_fog = true
-	lane_marker.material_override = lmm
-	add_child(lane_marker)
+	picker_mesh = ImmediateMesh.new()
+	picker = MeshInstance3D.new()
+	picker.mesh = picker_mesh
+	picker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(picker)
+	trail_mesh = ImmediateMesh.new()
+	trail = MeshInstance3D.new()
+	trail.mesh = trail_mesh
+	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(trail)
 
 	ctx.set_rig_offset(Vector3(rig_x, RIG_Y, 0))
 	anchor.position = Vector3(rig_x, RIG_Y, 0)
@@ -153,6 +174,8 @@ func start(p_ctx) -> void:
 	add_child(engine)
 	_place_world()
 	_show_intro()
+	if autopilot:
+		_start_countdown()
 
 
 func stop() -> void:
@@ -192,6 +215,8 @@ func _apply_style(id: String) -> void:
 		(t.node as Node3D).queue_free()
 		t.node = RacerCars.traffic(style, t.kind, t.col, t.brake, t.text)
 		world.add_child(t.node)
+	picker.material_override = style.ribbon("picker")
+	trail.material_override = style.ribbon("trail")
 
 	if fx:
 		fx.queue_free()
@@ -460,23 +485,26 @@ func _eyes() -> void:
 ## the road and converted to track coordinates, so it follows curves and the
 ## fork; only lanes the car can reach right now are offered.
 func _gaze_lane() -> int:
+	gaze_hover = -1
 	if autopilot:
+		gaze_ahead = false
 		return _auto_lane()
 	var o := gaze.origin
 	var d := gaze.dir
-	var hit: Vector3
-	if d.y < -0.012:
-		hit = o + d * (-o.y / d.y)
-	elif d.z < -0.05:
-		hit = o + d * (150.0 / -d.z)
-	else:
+	if d.y > -0.012:
+		gaze_ahead = d.z < 0.0      # at or above the horizon: looking down the road (or at the HUD)
 		return -1
-	var flat := Vector3(hit.x - o.x, 0, hit.z - o.z)
-	if flat.length() > 220.0:
-		flat = flat.normalized() * 220.0
-	hit = Vector3(o.x + flat.x, 0, o.z + flat.z)
+	var hit := o + d * (-o.y / d.y)
 	var p := world.transform.affine_inverse() * hit
 	var sl := track.locate(p, _s_at(hit.z))
+	# Only the zone just ahead of the car picks lanes; further down the road is "just looking".
+	var ahead := sl.x - dist
+	if ahead > (PICK_UNLOCK if gaze_ahead else PICK_FAR):
+		gaze_ahead = true
+		return -1
+	gaze_ahead = false
+	if ahead < PICK_NEAR:
+		return -1
 	var m := RacerTrack.split(sl.x)
 	var x := sl.y
 	if m > 0.05:      # fold the two branches back into lane space
@@ -485,6 +513,7 @@ func _gaze_lane() -> int:
 	for i in LANES.size():
 		if _lane_ok(i) and (best < 0 or absf(x - LANES[i]) < absf(x - LANES[best])):
 			best = i
+	gaze_hover = best
 	return best
 
 
@@ -588,6 +617,7 @@ func tick(delta: float) -> void:
 			_drive(delta)
 		"finish":
 			speed = maxf(0.0, speed - 12.0 * delta)
+			engine.level = maxf(0.0, 1.0 - state_t / 1.2)     # engine winds down past the line
 			if state_t > 2.5:
 				_finish()
 				return
@@ -648,6 +678,9 @@ func _steer(delta: float) -> void:
 			gaze_lane_t = 0.0
 		if gaze_lane_t > 0.12:
 			lane_target = gaze_lane
+	else:
+		gaze_lane = -1         # a glance away restarts the dwell
+		gaze_lane_t = 0.0
 	# The median / ramp can wall off the target while the car is still on its way.
 	if not _lane_ok(lane_target):
 		var best := -1
@@ -662,9 +695,141 @@ func _steer(delta: float) -> void:
 	var want := signf(dx) * minf(max_vx, absf(dx) * 6.0)
 	car_vx = move_toward(car_vx, want, 45.0 * delta)
 	car_x += car_vx * delta
-	lane_marker.visible = state != "intro" and not airborne
-	var ms := dist + 16.0
-	lane_marker.transform = world.transform * track.xf(ms, signf(target_x), target_x, 0.02)
+	_draw_picker(delta)
+
+
+# ---------------------------------------------------------------- lane picker + trail
+
+const _CLEAR := Color(0, 0, 0, 0)
+
+## The lane-picking zone, painted on the road ahead of the car: one pad per lane
+## you can reach, fading in towards a bright line at the far end of the zone.
+## Cyan = live (target lane brightest, the lane you look at turns white).
+## Locked (you are looking further ahead): the other pads vanish and only your
+## own lane stays, in grey-white.
+func _draw_picker(delta: float) -> void:
+	picker_mesh.clear_surfaces()
+	if not (state == "race" or state == "countdown"):
+		return
+	var k := 1.0 - exp(-delta * 12.0)
+	var visible_any := false
+	for i in 4:
+		var fill := _CLEAR
+		var bar := _CLEAR
+		if _lane_ok(i) and not airborne and not on_ramp:
+			if gaze_ahead:
+				# Locked: only your own lane stays, in grey-white ("you stay here").
+				if i == lane_target:
+					fill = Color(0.85, 0.85, 0.9, 0.22)
+					bar = Color(0.9, 0.9, 0.95, 0.85)
+			elif i == lane_target:
+				fill = Color(0.2, 0.9, 1.0, 0.38)
+				bar = Color(0.35, 1.0, 1.0, 1.0)
+			elif i == gaze_hover:
+				fill = Color(1.0, 1.0, 1.0, 0.3)
+				bar = Color(1.0, 1.0, 1.0, 0.95)
+			else:
+				fill = Color(0.2, 0.9, 1.0, 0.12)
+				bar = Color(0.2, 0.9, 1.0, 0.55)
+		pick_fill[i] = pick_fill[i].lerp(fill, k)
+		pick_bar[i] = pick_bar[i].lerp(bar, k)
+		visible_any = visible_any or pick_bar[i].a > 0.01
+	if not visible_any:
+		return
+	picker_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 4:
+		if pick_bar[i].a <= 0.01:
+			continue
+		var x: float = LANES[i]
+		var f: Color = pick_fill[i]
+		var b: Color = pick_bar[i]
+		var s0 := dist + PICK_START
+		var s1 := dist + PICK_FAR - PICK_BAR
+		_road_strip(s0, s1, x, 1.45, Color(f, f.a * 0.35), f, 8)
+		# Side edges, so each lane reads as its own pad.
+		for ex: float in [-1.5, 1.5]:
+			_road_strip(s0, s1, x + ex, 0.07, Color(b, b.a * 0.2), Color(b, b.a * 0.7), 8)
+		_road_strip(s1, dist + PICK_FAR, x, 1.57, b, b, 1)
+	picker_mesh.surface_end()
+
+
+## A flat strip on the road along the track, from s0 to s1, centred on lane-space x.
+func _road_strip(s0: float, s1: float, x: float, hw: float, c0: Color, c1: Color, steps: int) -> void:
+	var side := signf(x)
+	var pl := Vector3.ZERO
+	var pr := Vector3.ZERO
+	var pc := c0
+	for j in steps + 1:
+		var f := float(j) / steps
+		var t := world.transform * track.xf(lerpf(s0, s1, f), side, x, 0.05)
+		var l := t * Vector3(-hw, 0, 0)
+		var r := t * Vector3(hw, 0, 0)
+		var c := c0.lerp(c1, f)
+		if j > 0:
+			_quad(picker_mesh, pl, pr, r, l, pc, pc, c, c)
+		pl = l
+		pr = r
+		pc = c
+
+
+func _quad(m: ImmediateMesh, a: Vector3, b: Vector3, c: Vector3, d: Vector3, ca: Color, cb: Color, cc: Color, cd: Color) -> void:
+	for v in [[a, ca], [b, cb], [c, cc], [a, ca], [c, cc], [d, cd]]:
+		m.surface_set_color(v[1])
+		m.surface_add_vertex(v[0])
+
+
+## Two light ribbons streaming from the tail lights. They live in track
+## coordinates, so they bend with lane changes, curves and jumps.
+func _draw_trail(delta: float) -> void:
+	trail_clock += delta
+	var tail_s := dist - 2.2
+	# Store a point every so often (PS1: long chunky segments); the newest point always follows the car.
+	var spacing := 2.5 if style.id == "ps1" else 0.4
+	if trail_pts.size() < 2 or absf((trail_pts[1][1] as float) - tail_s) > spacing or absf((trail_pts[1][2] as float) - car_x) > spacing * 0.5:
+		trail_pts.push_front([trail_clock, tail_s, car_x, car_y])
+	else:
+		trail_pts[0] = [trail_clock, tail_s, car_x, car_y]
+	while trail_pts.size() > 2 and (trail_clock - (trail_pts[-2][0] as float) > TRAIL_TIME or tail_s - (trail_pts[-2][1] as float) > TRAIL_MAX):
+		trail_pts.pop_back()
+	if tail_s - (trail_pts[-1][1] as float) > TRAIL_MAX:
+		var last: Array = trail_pts[-1]
+		var prev: Array = trail_pts[-2]
+		var k := clampf((tail_s - TRAIL_MAX - (last[1] as float)) / maxf((prev[1] as float) - (last[1] as float), 0.001), 0.0, 1.0)
+		trail_pts[-1] = [lerpf(last[0], prev[0], k), lerpf(last[1], prev[1], k), lerpf(last[2], prev[2], k), lerpf(last[3], prev[3], k)]
+	trail_mesh.clear_surfaces()
+	if state == "intro" or trail_pts.size() < 2 or speed < 2.0:
+		return
+	var cols := style.trail_colors()
+	var cam := gaze.head_origin
+	var n := trail_pts.size()
+	var age_total := maxf(trail_clock - (trail_pts[-1][0] as float), 0.001)
+	trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for sx: float in [-0.63, 0.63]:
+		var pts: Array[Vector3] = []
+		for p in trail_pts:
+			var px: float = p[2]
+			pts.append((world.transform * track.xf(p[1], signf(px), px + sx, (p[3] as float) + 0.72)).origin)
+		var prev_l := Vector3.ZERO
+		var prev_r := Vector3.ZERO
+		var prev_c := Color()
+		for j in n:
+			var f := clampf((trail_clock - (trail_pts[j][0] as float)) / age_total, 0.0, 1.0)
+			var along: Vector3 = pts[maxi(j - 1, 0)] - pts[mini(j + 1, n - 1)]
+			# Face the player so the ribbon reads from above and behind.
+			var across := along.cross(cam - pts[j]).normalized() * lerpf(0.1, 0.02, f)
+			var a := 0.9 * pow(1.0 - f, 1.5)
+			if style.id == "ps1":
+				a = floorf(a * 4.0 + 0.5) / 4.0
+			var c: Color = cols[0].lerp(cols[1], f)
+			c.a = a
+			var l := pts[j] - across
+			var r := pts[j] + across
+			if j > 0:
+				_quad(trail_mesh, prev_l, prev_r, r, l, prev_c, prev_c, c, c)
+			prev_l = l
+			prev_r = r
+			prev_c = c
+	trail_mesh.surface_end()
 
 
 # ---------------------------------------------------------------- train crossing
@@ -764,13 +929,15 @@ func _spawn_row() -> void:
 		return
 	var n := 1 + int(randf() < 0.3 + p * 0.6) + int(randf() < p * 0.45)   # 1..3, never all 4 lanes
 	var lanes := [0, 1, 2, 3]
-	if s > T.TRAIN_S - 900.0 and s < T.TRAIN_S:
+	# Nothing spawns in the ramp lane well before the crossing (spawns drift forward before we reach them).
+	var ramp_run := s > T.TRAIN_S - RAMP_EVAC and s < T.TRAIN_S
+	if ramp_run:
 		lanes = [0, 1, 2]
 		n = mini(n, 2)
 	lanes.shuffle()
 	if s > T.FORK[0] - 220.0 and s < T.FORK[3] + 40.0:
 		# In the fork each branch has only two lanes: never block both in one row.
-		lanes = [randi() % 2, 2 + randi() % 2]
+		lanes = [randi() % 2, 2 if ramp_run else 2 + randi() % 2]
 		lanes.shuffle()
 		n = mini(n, 2)
 	for i in n:
@@ -818,22 +985,31 @@ func _update_traffic(delta: float) -> void:
 			t.rot += t.spin * delta
 			t.x += signf(t.x - car_x + 0.01) * 6.0 * delta
 		else:
-			# Moving traffic never runs the crossing: it stops behind the queue (lanes 0-2)
-			# or leaves the ramp lane.
-			if t.speed > 0.0 and s < T.TRAIN_S and s > T.TRAIN_S - 260.0:
-				if t.lane == 3 and t.target < 0:
+			# The ramp lane stays clear for the whole run-up: anything in it (or heading
+			# into it) moves over to lane 2, or quietly disappears if it is far off in the fog.
+			var in_run: bool = s > T.TRAIN_S - RAMP_CLEAR and s < T.TRAIN_S + 40.0
+			var evac: bool = s > T.TRAIN_S - RAMP_EVAC and s < T.TRAIN_S + 40.0
+			if evac and t.speed > 0.0 and (t.lane == 3 or t.target == 3) and t.target != 2:
+				var cuts_us: bool = absf(car_x - LANES[2]) < 2.6 and t.z > CAR_Z - 45.0
+				if _lane_free(2, t.z, t) and not cuts_us:
 					t.target = 2
-					t.blink = 0.4
-				elif s > T.TRAIN_S - T.GATE - 60.0:
-					t.speed = move_toward(t.speed, 0.0, 22.0 * delta)
+					t.blink = 0.8
+				elif t.z < -180.0:
+					t.z = 100.0        # past the removal line below
+			# Moving traffic never runs the crossing: it slows to a stop behind the queue (lanes 0-2).
+			if t.speed > 0.0 and s < T.TRAIN_S and s > T.TRAIN_S - T.GATE - 60.0:
+				t.speed = move_toward(t.speed, 0.0, 22.0 * delta)
 			t.z += (speed - t.speed) * delta
+			if autopilot and in_run and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and t.x > 3.7 and t.speed > 0.0:
+				print("[racer] RAMP LANE BLOCKED by %s at %.0f m before the rails (z %.0f)" % [t.kind, T.TRAIN_S - s, t.z])
 			# Occasional lane changes (with blinkers) later in the race; never across the fork's median.
 			if t.target < 0 and t.z > t.change_at:
 				var opts := []
 				var in_fork: bool = s > T.FORK[0] - 140.0 and s < T.FORK[3]
 				for dl in [-1, 1]:
 					var nl: int = t.lane + dl
-					if nl >= 0 and nl < 4 and _lane_free(nl, t.z, t) and not (in_fork and (nl >= 2) != (t.lane >= 2)):
+					var into_ramp: bool = nl == 3 and s > T.TRAIN_S - RAMP_EVAC - 100.0 and s < T.TRAIN_S + 40.0
+					if nl >= 0 and nl < 4 and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and (nl >= 2) != (t.lane >= 2)):
 						opts.append(nl)
 				t.change_at = 1e9
 				if not opts.is_empty():
@@ -891,6 +1067,7 @@ func _crash(t: Dictionary) -> void:
 
 func _update_car_visuals(delta: float) -> void:
 	car.position = Vector3(car_x, car_y, CAR_Z)
+	_draw_trail(delta)
 	var pitch := 0.0
 	if on_ramp:
 		pitch = atan2(RacerTrack.RAMP_H, RacerTrack.RAMP_START - RacerTrack.RAMP_END)
@@ -917,6 +1094,8 @@ func _update_car_visuals(delta: float) -> void:
 
 
 func _finish() -> void:
+	engine.level = 0.0
+	engine.stop()
 	# Back to floor level before the result panel is placed in front of the player.
 	ctx.set_rig_offset(Vector3.ZERO)
 	if not gaze.xr_active:

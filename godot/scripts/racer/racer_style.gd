@@ -272,6 +272,34 @@ func add(c: Color, tex := "radial") -> StandardMaterial3D:
 	return s
 
 
+## Vertex-coloured ribbons the game rebuilds every frame: "trail" (the car's light
+## trail) and "picker" (the lane-picking zone painted on the road).
+func ribbon(kind: String) -> StandardMaterial3D:
+	var key := "R" + kind
+	if _mats.has(key):
+		return _mats[key]
+	var s := StandardMaterial3D.new()
+	s.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	s.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	s.vertex_color_use_as_albedo = true
+	s.cull_mode = BaseMaterial3D.CULL_DISABLED
+	s.disable_fog = true
+	s.render_priority = 10
+	if id == "rain":
+		s.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		s.albedo_color = Color(2.4, 2.4, 2.4) if kind == "trail" else Color(1.3, 1.3, 1.3)
+	_mats[key] = s
+	return s
+
+
+## Light-trail colours [at the car, at the far end].
+func trail_colors() -> Array[Color]:
+	match id:
+		"cel": return [Color(1.0, 0.3, 0.6), Color(0.55, 0.25, 1.0)]
+		"ps1": return [Color(1.0, 0.15, 0.1), Color(0.85, 0.0, 0.35)]
+		_: return [Color(1.0, 0.1, 0.25), Color(0.35, 0.2, 1.0)]
+
+
 func halo_material() -> Material:
 	if _halo_mat == null:
 		var s := StandardMaterial3D.new()
