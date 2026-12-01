@@ -55,6 +55,8 @@ static func get_setting(section: String, key: String, default: Variant) -> Varia
 	if _settings == null:
 		_settings = ConfigFile.new()
 		_settings.load("user://settings.cfg")
+	if not _settings.has_section_key(section, key):
+		return default      # (get_value logs an error for a missing key with a null default)
 	return _settings.get_value(section, key, default)
 
 

@@ -1,0 +1,768 @@
+class_name RacerCity
+extends RefCounted
+## Builds the city along a RacerTrack in chunks of CH metres. Everything is
+## placed in track coordinates and parented to one `world` node; the game
+## scrolls and turns that node so the player's car stays put.
+##
+## Chunks are built lazily ahead of the player (one per call to update()) and
+## freed behind, each as a handful of merged meshes (see RacerGeo.Batch), so
+## the node and draw-call counts stay small. Chunk contents come from seeded
+## RNGs: rebuilding after a style switch gives the same city.
+
+const CH := 120.0
+const AHEAD := 560.0
+const BEHIND := 90.0
+const NEON := [Color(1.0, 0.15, 0.6), Color(0.1, 0.9, 1.0), Color(1.0, 0.85, 0.1), Color(0.3, 1.0, 0.4), Color(1.0, 0.45, 0.1), Color(0.65, 0.3, 1.0), Color(1.0, 0.15, 0.15)]
+const SHOPS := ["NOODLE HAUS", "KITE RECORDS", "24H MART", "PIXEL PAWN", "LUNA DINER", "VOLT GARAGE", "TOKI ARCADE", "MOTH CAFE", "ZEPHYR TIRES", "ORBIT LAUNDRY", "BYTE BURGER", "RAMEN 88", "GECKO GYM", "PAPAYA BAR", "COMET COMICS", "SODA & VINYL"]
+const BLADES := ["HOTEL", "BAR", "ARCADE", "SUSHI", "KARAOKE", "PAWN", "DINER", "CLUB 9", "TATTOO", "OPEN"]
+const BILLBOARDS := [["ZAP! COLA", "taste the lightning"], ["HYPERION TIRES", "grip the night"], ["DRIFT FM 99.9", "all night radio"], ["GLOW GUM", "chew bright"], ["MOONBEAM MOTEL", "vacancy"], ["KOI AIRLINES", "fly tonight"]]
+const TRAIN_CARS := 14
+const TRAIN_PITCH := 16.0
+
+var track: RacerTrack
+var style: RacerStyle
+var world: Node3D
+var race_len := 4000.0
+var chunks := {}                 # chunk index -> Node3D
+var train_cars: Array[Node3D] = []
+var flashers: Array = []         # [node A, node B] pairs that blink alternately
+var _bld := [[], []]             # per side: {s, d, w, h, i}
+var _median: Array = []
+var _features: Array = []        # [s, kind, data]
+
+
+func _init(p_track: RacerTrack, p_race_len: float) -> void:
+	track = p_track
+	race_len = p_race_len
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var T := RacerTrack
+	for side in 2:
+		var s := -60.0
+		var i := side * 5
+		while s < track.total - 30.0:
+			var d := rng.randf_range(12.0, 22.0)
+			var h := rng.randf_range(11.0, 40.0)
+			if rng.randf() < 0.2:
+				h = rng.randf_range(45.0, 70.0)
+			var gap := 0.0 if rng.randf() < 0.6 else rng.randf_range(2.0, 5.0)
+			if absf(s + d * 0.5 - T.TRAIN_S) > d * 0.5 + 10.0:
+				_bld[side].append({"s": s + d * 0.5, "d": d, "w": rng.randf_range(12.0, 20.0), "h": h, "i": i})
+			i += 1
+			s += d + gap
+	var ms: float = T.FORK[1] + 16.0
+	var mi := 3
+	while ms < T.FORK[2] - 16.0:
+		var d := rng.randf_range(14.0, 22.0)
+		_median.append({"s": ms + d * 0.5, "d": d, "w": 14.0, "h": rng.randf_range(14.0, 46.0), "i": mi})
+		mi += 1
+		ms += d + rng.randf_range(4.0, 9.0)
+
+	_features = [
+		[40.0, "start", null],
+		[190.0, "light", null], [760.0, "light", null], [1960.0, "light", null], [2880.0, "light", null],
+		[440.0, "gantry", [["HARBOR TUNNEL", "keep left"], ["DOWNTOWN", "2 km"], ["NEON DISTRICT", "exit 7"]]],
+		[1800.0, "gantry", [["STADIUM", "next exit"], ["OLD TOWN", "1 km"], ["AIRPORT", "exit 12"]]],
+		[race_len - 500.0, "gantry", [["RIVERSIDE", "keep left"], ["FINISH", "500 m"], ["NIGHT MARKET", "exit 15"]]],
+		[T.FORK[0] - 170.0, "fork_sign", "ROAD SPLITS  150 m"], [T.FORK[0] - 50.0, "fork_sign", "ROAD SPLITS"],
+		[T.FORK[0] + 26.0, "fork_nose", null],
+		[T.TRAIN_S - 400.0, "train_sign", "400 m"], [T.TRAIN_S - 200.0, "train_sign", "200 m"], [T.TRAIN_S - 70.0, "train_sign", "NOW"],
+		[T.TRAIN_S, "crossing", null],
+		[620.0, "bridge", null], [race_len - 280.0, "bridge", null],
+		[race_len, "finish", null],
+	]
+	var st := 70.0
+	var k := 0
+	while st < track.total:
+		if absf(st - T.TRAIN_S) > 60.0:
+			_features.append([st, "steam", [0.0, -3.6, 3.6, 12.6, -12.6][k % 5]])
+		k += 1
+		st += 170.0 + (k % 3) * 45.0
+
+
+func set_style(p_style: RacerStyle, p_world: Node3D) -> void:
+	clear()
+	style = p_style
+	world = p_world
+
+
+func clear() -> void:
+	for i in chunks:
+		var n: Node3D = chunks[i]
+		if is_instance_valid(n):
+			n.queue_free()
+	chunks.clear()
+	train_cars.clear()
+	flashers.clear()
+
+
+## Keep chunks around `dist` alive. Builds at most `max_new` chunks per call.
+func update(dist: float, max_new := 1) -> void:
+	var first := int(floor((dist - BEHIND) / CH))
+	var last := int(floor(minf(dist + AHEAD, track.total - 1.0) / CH))
+	for i in chunks.keys():
+		if i < first or i > last:
+			var n: Node3D = chunks[i]
+			n.queue_free()
+			chunks.erase(i)
+	for i in range(first, last + 1):
+		if not chunks.has(i):
+			chunks[i] = _build_chunk(i)
+			max_new -= 1
+			if max_new <= 0:
+				return
+
+
+# ---------------------------------------------------------------- chunk
+
+func _build_chunk(i: int) -> Node3D:
+	var root := Node3D.new()
+	root.name = "chunk%d" % i
+	world.add_child(root)
+	var s0 := i * CH
+	var s1 := s0 + CH
+	_ground(root, s0, s1)
+	var b := RacerGeo.Batch.new(style)
+	for side in 2:
+		for bd in _bld[side]:
+			if bd.s >= s0 and bd.s < s1:
+				_building(b, -1.0 if side == 0 else 1.0, bd)
+	for bd in _median:
+		if bd.s >= s0 and bd.s < s1:
+			_median_building(b, bd)
+	_furniture(b, i, s0, s1)
+	for f in _features:
+		var fs: float = f[0]
+		if fs >= s0 and fs < s1:
+			_feature(b, root, fs, f[1], f[2])
+	b.build(root)
+	return root
+
+
+# ---------------------------------------------------------------- ground ribbons
+
+static func _lamp_light(s: float, x: float) -> float:
+	var ds := fposmod(s - 20.0 + 20.0, 40.0) - 20.0
+	var dx := absf(x) - 8.2
+	var d := sqrt(ds * ds + dx * dx + 74.0)
+	var att := maxf(0.0, 1.0 - d / 24.0)
+	return att * att * 8.6 / d
+
+
+## rows[r][c] = [lateral, y, uv.x]; one row per s in `ss`.
+func _strip(st: SurfaceTool, ss: PackedFloat32Array, rows: Array, bake_lamps := false) -> void:
+	var pts: Array = []
+	for r in ss.size():
+		var row: Array = rows[r]
+		var out: Array = []
+		for c in row:
+			var lat: float = c[0]
+			var y: float = c[1]
+			var u: float = c[2]
+			out.append([track.point(ss[r], lat, y), Vector2(u, ss[r]), Vector2(RacerTrack.split(ss[r]), _lamp_light(ss[r], u) if bake_lamps else 0.0)])
+		pts.append(out)
+	for r in ss.size() - 1:
+		var ra: Array = pts[r]
+		var rb: Array = pts[r + 1]
+		for c in ra.size() - 1:
+			var qa: Array = ra[c]
+			var qb: Array = ra[c + 1]
+			var qc: Array = rb[c + 1]
+			var qd: Array = rb[c]
+			var pa: Vector3 = qa[0]
+			var pb: Vector3 = qb[0]
+			var pc: Vector3 = qc[0]
+			var order := [qa, qb, qc, qa, qc, qd]
+			if (pc - pa).cross(pb - pa).y < 0.0:      # keep the top face clockwise (front)
+				order = [qa, qc, qb, qa, qd, qc]
+			for v in order:
+				st.set_normal(Vector3.UP)
+				st.set_uv(v[1])
+				st.set_uv2(v[2])
+				st.add_vertex(v[0])
+
+
+func _ground(root: Node3D, s0: float, s1: float) -> void:
+	var T := RacerTrack
+	var ss := PackedFloat32Array()
+	var s := s0
+	while s <= s1 + 0.01:
+		ss.append(s)
+		s += 4.0
+	var tools := {}
+	var mk := func(mat: Material) -> SurfaceTool:
+		if not tools.has(mat):
+			var t := SurfaceTool.new()
+			t.begin(Mesh.PRIMITIVE_TRIANGLES)
+			tools[mat] = t
+		return tools[mat]
+	var ps1 := style.id == "ps1"
+	var has_median := false
+	for side: float in [-1.0, 1.0]:
+		var road: Array = []
+		var walk: Array = []
+		var curb: Array = []
+		var ground: Array = []
+		for sv in ss:
+			var m := T.split(sv)
+			var k := minf(m, 0.6)      # each branch keeps a 0.6 m shoulder past the centre line
+			has_median = has_median or m > 0.9
+			var row: Array = [[side * (m - k), 0.0, -side * k]]
+			for x: float in [2.5, 5.0, 7.5, 10.0]:
+				row.append([side * (x + m), 0.0, side * x])
+			road.append(row)
+			walk.append([[side * (10.0 + m), 0.16, 0.0], [side * (12.3 + m), 0.16, 2.3], [side * (14.6 + m), 0.16, 4.6]])
+			curb.append([[side * (9.82 + m), 0.165, 0.0], [side * (10.05 + m), 0.165, 0.25]])
+			ground.append([[side * (10.0 + m), 0.0, 0.0], [side * (260.0 + m), 0.0, 250.0]])
+		_strip(mk.call(style.road()), ss, road, ps1)
+		_strip(mk.call(style.walk()), ss, walk, ps1)
+		_strip(mk.call(style.curb()), ss, curb)
+		_strip(mk.call(style.ground()), ss, ground)
+	if has_median:
+		var isl: Array = []
+		for sv in ss:
+			var m := T.split(sv)
+			var w := maxf(0.0, m - 0.6) if m > 0.9 else 0.0
+			isl.append([[-w, 0.16, -w], [0.0, 0.16, 0.0], [w, 0.16, w]])
+		_strip(mk.call(style.walk()), ss, isl, false)
+	var mesh := ArrayMesh.new()
+	for mat in tools:
+		var t: SurfaceTool = tools[mat]
+		t.commit(mesh)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, mat)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	root.add_child(mi)
+
+
+# ---------------------------------------------------------------- buildings
+
+func _building(b: RacerGeo.Batch, sx: float, bd: Dictionary) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7000 + int(bd.i) * 31 + int(sx)
+	var w: float = bd.w
+	var d: float = bd.d
+	var h: float = bd.h
+	var bi: int = bd.i
+	b.xf = track.xf(bd.s, sx)
+	var fx := sx * 14.6
+	b.box(Vector3(w, h, d), Vector3(sx * (14.6 + w * 0.5), h * 0.5, 0), style.building(bi))
+	if rng.randf() < 0.5 and h < 45.0:      # roof clutter
+		var grey := style.lit(Color(0.2, 0.2, 0.26))
+		b.box(Vector3(2.4, 1.6, 2.4), Vector3(sx * (14.6 + w * 0.5), h + 0.8, 2.0), grey)
+		b.box(Vector3(0.12, 3.5, 0.12), Vector3(sx * (14.6 + w * 0.3), h + 1.75, -2.0), grey)
+		b.box(Vector3(0.2, 0.2, 0.2), Vector3(sx * (14.6 + w * 0.3), h + 3.6, -2.0), style.emit(Color(1.0, 0.1, 0.1), 1.5))
+	_storefront(b, rng, sx, fx, d, bi)
+	if rng.randf() < 0.6:
+		_blade_sign(b, rng, sx, fx, rng.randf_range(-2.0, 2.0), minf(h - 2.0, rng.randf_range(7.0, 11.0)), bi)
+	if rng.randf() < 0.4 and h < 34.0:
+		_billboard(b, rng, sx, Vector3(sx * (14.6 + 4.5), h, 0), bi)
+	# Second row: taller blocks behind.
+	var h2 := rng.randf_range(40.0, 110.0)
+	var w2 := rng.randf_range(16.0, 28.0)
+	b.box(Vector3(w2, h2, d + 2.0), Vector3(sx * (14.6 + w + 6.0 + w2 * 0.5), h2 * 0.5, 0), style.building(bi + 3, true))
+
+
+func _median_building(b: RacerGeo.Batch, bd: Dictionary) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9000 + int(bd.i)
+	var w: float = bd.w
+	var d: float = bd.d
+	var h: float = bd.h
+	b.xf = track.xf(bd.s, 0.0)
+	b.box(Vector3(w, h, d), Vector3(0, h * 0.5, 0), style.building(bd.i))
+	for sx: float in [-1.0, 1.0]:
+		# Shop windows facing each branch.
+		var warm: Color = [Color(1.0, 0.85, 0.55), Color(0.6, 0.9, 1.0), Color(1.0, 0.7, 0.85)][rng.randi() % 3]
+		b.box(Vector3(0.1, 2.3, d - 3.0), Vector3(sx * (w * 0.5 + 0.06), 1.8, 0), style.emit(warm, 0.8))
+		b.halo(Vector3(sx * (w * 0.5 + 1.0), 1.8, 0), warm, 8.0, 0.22)
+		var c: Color = NEON[rng.randi() % NEON.size()]
+		b.box(Vector3(0.14, 0.1, d - 2.0), Vector3(sx * (w * 0.5 + 0.08), 3.4, 0), style.emit(c, 1.3))
+	if rng.randf() < 0.7:
+		_billboard(b, rng, 0.0, Vector3(0, h, 0), bd.i)
+
+
+func _storefront(b: RacerGeo.Batch, rng: RandomNumberGenerator, sx: float, fx: float, d: float, bi: int) -> void:
+	var c: Color = NEON[rng.randi() % NEON.size()]
+	var shop: String = SHOPS[(bi * 7 + int(sx + 1)) % SHOPS.size()]
+	var warm: Color = [Color(1.0, 0.85, 0.55), Color(0.6, 0.9, 1.0), Color(1.0, 0.7, 0.85)][rng.randi() % 3]
+	var frame := style.lit(Color(0.06, 0.06, 0.1))
+	b.box(Vector3(0.3, 4.4, d - 0.4), Vector3(fx - sx * 0.1, 2.2, 0), style.lit(Color(0.09, 0.09, 0.14)))
+	b.box(Vector3(0.1, 2.3, d - 3.0), Vector3(fx - sx * 0.28, 1.8, 0), style.emit(warm, 0.8))
+	var n := maxi(1, int((d - 3.0) / 2.4))
+	for i in n + 1:
+		b.box(Vector3(0.14, 2.3, 0.14), Vector3(fx - sx * 0.3, 1.8, -(d - 3.0) * 0.5 + i * (d - 3.0) / n), frame)
+	b.box(Vector3(0.14, 2.1, 1.1), Vector3(fx - sx * 0.32, 1.2, (d - 3.0) * 0.25), style.lit(Color(0.12, 0.1, 0.12)))   # door
+	b.box(Vector3(1.6, 0.1, d - 2.0), Vector3(fx - sx * 0.95, 3.25, 0), style.lit(c.darkened(0.25)), Basis(Vector3.BACK, sx * 0.3))   # awning
+	var sw := minf(d - 3.0, 9.0)
+	b.box(Vector3(0.22, 1.1, sw), Vector3(fx - sx * 0.28, 4.75, 0), style.lit(Color(0.05, 0.05, 0.09)))
+	for yy: float in [4.2, 5.3]:
+		b.box(Vector3(0.08, 0.07, sw), Vector3(fx - sx * 0.42, yy, 0), style.emit(c, 1.3))
+	b.label(shop, Vector3(fx - sx * 0.41, 4.75, 0), 0.62, c, -sx * PI / 2.0)
+	b.halo(Vector3(fx - sx * 1.2, 4.75, 0), c, 9.0, 0.28)
+	b.halo(Vector3(fx - sx * 1.0, 1.8, 0), warm, 8.0, 0.22)
+
+
+func _blade_sign(b: RacerGeo.Batch, rng: RandomNumberGenerator, sx: float, fx: float, z: float, y: float, bi: int) -> void:
+	var c: Color = NEON[rng.randi() % NEON.size()]
+	var text: String = BLADES[(bi * 3 + int(sx + 1)) % BLADES.size()]
+	var hgt := 0.95 * text.length() + 0.6
+	var x := fx - sx * 1.25
+	var arm := style.lit(Color(0.1, 0.1, 0.14))
+	b.box(Vector3(0.5, 0.12, 0.12), Vector3(fx - sx * 0.3, y + hgt * 0.35, z), arm)
+	b.box(Vector3(0.5, 0.12, 0.12), Vector3(fx - sx * 0.3, y - hgt * 0.35, z), arm)
+	b.box(Vector3(1.5, hgt, 0.3), Vector3(x, y, z), style.emit(c, 1.2))
+	b.box(Vector3(1.24, hgt - 0.26, 0.34), Vector3(x, y, z), style.emit(Color(0.07, 0.04, 0.14)))
+	var stacked := ""
+	for i in text.length():
+		stacked += text[i] + ("\n" if i < text.length() - 1 else "")
+	b.label(stacked, Vector3(x, y, z + 0.18), 0.86, c.lightened(0.35), 0.0, false, -0.23)
+	b.halo(Vector3(x, y, z + 0.4), c, hgt * 1.7, 0.5)
+
+
+func _billboard(b: RacerGeo.Batch, rng: RandomNumberGenerator, sx: float, base: Vector3, bi: int) -> void:
+	var c: Color = NEON[rng.randi() % NEON.size()]
+	var t: Array = BILLBOARDS[bi % BILLBOARDS.size()]
+	var keep := b.xf
+	b.xf = keep * Transform3D(Basis(Vector3.UP, -sx * deg_to_rad(38.0)), base)
+	var frame := style.lit(Color(0.12, 0.12, 0.16))
+	for lx: float in [-3.0, 3.0]:
+		b.box(Vector3(0.25, 2.2, 0.25), Vector3(lx, 1.1, -0.2), frame)
+	b.box(Vector3(10.4, 5.0, 0.3), Vector3(0, 4.6, -0.1), frame)
+	b.box(Vector3(10.0, 4.6, 0.1), Vector3(0, 4.6, 0.1), style.emit(c.darkened(0.15), 0.8))
+	b.box(Vector3(10.0, 1.3, 0.12), Vector3(0, 2.95, 0.11), style.emit(Color(0.06, 0.04, 0.12)))
+	var t0: String = t[0]
+	var t1: String = t[1]
+	b.label(t0, Vector3(0, 5.3, 0.18), 1.5 if t0.length() < 12 else 1.05, Color(1, 1, 1), 0.0, true)
+	b.label(t1, Vector3(0, 2.95, 0.19), 0.7, c.lightened(0.4))
+	b.halo(Vector3(0, 4.6, 0.6), c, 16.0, 0.4)
+	b.xf = keep
+
+
+# ---------------------------------------------------------------- street furniture
+
+func _person(b: RacerGeo.Batch, pos: Vector3, c: Color) -> void:
+	b.box(Vector3(0.36, 0.82, 0.22), pos + Vector3(0, 0.41, 0), style.lit(Color(0.1, 0.1, 0.16)))
+	b.box(Vector3(0.46, 0.66, 0.26), pos + Vector3(0, 1.15, 0), style.lit(c))
+	b.sphere(0.14, pos + Vector3(0, 1.64, 0), style.lit(Color(0.85, 0.65, 0.5)))
+
+
+func _lamp(b: RacerGeo.Batch, sx: float, banner: int) -> void:
+	var pole := style.lit(Color(0.16, 0.16, 0.2))
+	var x := sx * 10.5
+	b.box(Vector3(0.22, 8.6, 0.22), Vector3(x, 4.46, 0), pole)
+	b.box(Vector3(0.4, 0.5, 0.4), Vector3(x, 0.41, 0), pole)
+	b.box(Vector3(2.5, 0.14, 0.14), Vector3(x - sx * 1.2, 8.71, 0), pole)
+	b.box(Vector3(0.9, 0.16, 0.42), Vector3(x - sx * 2.2, 8.58, 0), style.emit(Color(1.0, 0.72, 0.32), 2.2))
+	b.halo(Vector3(x - sx * 2.2, 8.46, 0), Color(1.0, 0.6, 0.25), 7.0, 0.8)
+	if banner >= 0:
+		b.box(Vector3(0.9, 1.8, 0.05), Vector3(x + sx * 0.6, 6.56, 0), style.emit(NEON[banner % NEON.size()], 0.5))
+
+
+func _tree(b: RacerGeo.Batch, x: float, lights: bool) -> void:
+	b.box(Vector3(1.5, 0.5, 1.5), Vector3(x, 0.41, 0), style.lit(Color(0.3, 0.3, 0.36)))
+	b.box(Vector3(0.24, 2.6, 0.24), Vector3(x, 1.9, 0), style.lit(Color(0.28, 0.18, 0.12)))
+	var leaf := style.lit(Color(0.12, 0.5, 0.32) if style.id != "rain" else Color(0.05, 0.16, 0.1))
+	b.sphere(1.5, Vector3(x, 4.0, 0), leaf, 0.85)
+	b.sphere(1.05, Vector3(x + 0.5, 5.0, 0.3), leaf, 0.85)
+	b.sphere(0.95, Vector3(x - 0.7, 4.7, -0.4), leaf, 0.85)
+	if lights:
+		for k in 6:
+			b.box(Vector3(0.1, 0.1, 0.1), Vector3(x + cos(k * 1.1) * 1.4, 3.5 + k * 0.28, sin(k * 1.1) * 1.4), style.emit(Color(1.0, 0.9, 0.5), 2.0))
+
+
+func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
+	var T := RacerTrack
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 500 + ci
+	var s := ceilf(s0 / 20.0) * 20.0
+	while s < s1:
+		var n := int(round(s / 20.0))
+		var near_train := absf(s - T.TRAIN_S) < 16.0
+		for sx: float in [-1.0, 1.0]:
+			if near_train:
+				continue
+			b.xf = track.xf(s, sx)
+			if n % 2 != 0:
+				_lamp(b, sx, (n / 2 + int(sx)) if n % 4 == 1 else -1)
+			else:
+				_tree(b, sx * 12.3, n % 6 == 0)
+		# Fork median: trees and low lights down the middle.
+		var m := T.split(s)
+		if m > 2.5 and (m < T.FORK_M - 0.1 or n % 2 == 0):
+			b.xf = track.xf(s, 0.0)
+			var has_bld := false
+			for bd in _median:
+				if absf(bd.s - s) < bd.d * 0.5 + 2.0:
+					has_bld = true
+			if m > 6.0:
+				# Glowing kerb posts along both edges of the island.
+				for q: float in [-1.0, 1.0]:
+					b.box(Vector3(0.22, 0.7, 0.22), Vector3(q * (m - 1.2), 0.51, 0), style.emit(Color(1.0, 0.45, 0.1), 1.3))
+					b.box(Vector3(1.2, 0.4, 5.0), Vector3(q * (m - 2.4), 0.36, 6.0), style.lit(Color(0.3, 0.3, 0.36)))
+					b.box(Vector3(0.9, 0.5, 4.6), Vector3(q * (m - 2.4), 0.7, 6.0), style.lit(Color(0.1, 0.42, 0.28) if style.id != "rain" else Color(0.05, 0.16, 0.1)))
+			if not has_bld:
+				if n % 2 == 0:
+					_tree(b, 0.0, true)
+				else:
+					b.box(Vector3(0.3, 1.0, 0.3), Vector3(0, 0.66, 0), style.lit(Color(0.16, 0.16, 0.2)))
+					b.box(Vector3(0.4, 0.4, 0.4), Vector3(0, 1.3, 0), style.emit(Color(0.3, 0.95, 1.0), 1.4))
+					b.halo(Vector3(0, 1.3, 0), Color(0.3, 0.95, 1.0), 4.0, 0.5)
+		s += 20.0
+	for sx: float in [-1.0, 1.0]:
+		# Parked cars.
+		var pz := s0 + rng.randf_range(2.0, 6.0)
+		while pz < s1 - 3.0:
+			var skip := absf(pz - T.TRAIN_S) < 40.0
+			for f in _features:
+				if f[1] == "light" and absf(pz - float(f[0])) < 9.0:
+					skip = true
+			if rng.randf() < 0.36 and not skip:
+				var kinds := ["sedan", "hatch", "van", "sedan", "hatch"]
+				var kind: String = kinds[rng.randi() % kinds.size()]
+				b.xf = track.xf(pz, sx)
+				b.add_parts(RacerCars.vehicle_parts(style, kind, RacerCars.COLORS[rng.randi() % RacerCars.COLORS.size()]),
+					Transform3D(Basis.IDENTITY, Vector3(sx * 8.75, 0, 0)))
+			pz += rng.randf_range(6.2, 7.5)
+		# Hydrants, bins, pedestrians.
+		for i in 6:
+			var z := s0 + (i + rng.randf()) * CH / 6.0
+			if absf(z - T.TRAIN_S) < 14.0:
+				continue
+			b.xf = track.xf(z, sx)
+			var kind := rng.randi() % 3
+			if kind == 0:
+				b.box(Vector3(0.3, 0.7, 0.3), Vector3(sx * 10.9, 0.51, 0), style.lit(Color(0.85, 0.15, 0.12)))
+				b.box(Vector3(0.5, 0.14, 0.14), Vector3(sx * 10.9, 0.62, 0), style.lit(Color(0.85, 0.15, 0.12)))
+			elif kind == 1:
+				b.box(Vector3(0.6, 1.0, 0.6), Vector3(sx * 13.7, 0.66, 0), style.lit(Color(0.15, 0.35, 0.3)))
+			_person(b, Vector3(sx * rng.randf_range(11.4, 13.6), 0.16, -3.0), NEON[rng.randi() % NEON.size()].darkened(0.3))
+			if rng.randf() < 0.5:
+				_person(b, Vector3(sx * rng.randf_range(11.4, 13.6), 0.16, -3.6), RacerCars.COLORS[rng.randi() % RacerCars.COLORS.size()])
+	# One bus shelter with a lit ad per chunk, alternating sides.
+	var shs := s0 + 47.0
+	if absf(shs - T.TRAIN_S) > 40.0:
+		var sx := 1.0 if ci % 2 == 0 else -1.0
+		b.xf = track.xf(shs, sx) * Transform3D(Basis.IDENTITY, Vector3(sx * 12.2, 0.16, 0))
+		var pole := style.lit(Color(0.16, 0.16, 0.2))
+		b.box(Vector3(1.8, 0.1, 4.2), Vector3(0, 2.6, 0), pole)
+		b.box(Vector3(0.1, 2.6, 0.1), Vector3(sx * 0.8, 1.3, 2.0), pole)
+		b.box(Vector3(0.1, 2.6, 0.1), Vector3(sx * 0.8, 1.3, -2.0), pole)
+		b.box(Vector3(1.5, 2.0, 0.12), Vector3(0.0, 1.4, 2.05), style.emit(Color(0.3, 0.95, 1.0), 1.0))
+		b.label("ZAP!\nCOLA", Vector3(0.0, 1.4, 2.13), 0.5, Color(0.05, 0.05, 0.2))
+		b.halo(Vector3(0, 1.4, 2.4), Color(0.3, 0.95, 1.0), 5.0, 0.4)
+		b.box(Vector3(0.5, 0.08, 3.0), Vector3(sx * 0.4, 0.5, 0), pole)
+
+
+# ---------------------------------------------------------------- landmarks
+
+func _feature(b: RacerGeo.Batch, root: Node3D, s: float, kind: String, data: Variant) -> void:
+	b.xf = track.xf(s, 0.0)
+	match kind:
+		"light": _traffic_light(b)
+		"gantry": _gantry(b, data)
+		"fork_sign": _fork_sign(b, data)
+		"fork_nose": _fork_nose(b, s)
+		"train_sign": _train_sign(b, root, data)
+		"crossing": _crossing(b, root)
+		"bridge": _bridge(b)
+		"finish": _finish(b, "FINISH")
+		"start": _finish(b, "START")
+		"steam":
+			b.xf = track.xf(s, signf(data))
+			_steam(b, data)
+
+
+func _steam(b: RacerGeo.Batch, x: float) -> void:
+	var y0 := 0.16 if absf(x) > 10.0 else 0.0
+	b.cyl(0.45, 0.02, Vector3(x, y0 + 0.012, 0), style.lit(Color(0.05, 0.05, 0.07)), "y", 10)
+	var r := RandomNumberGenerator.new()
+	r.seed = int(b.xf.origin.z * 13.0)
+	if style.id == "cel":
+		var m := style.lit(Color(0.86, 0.84, 1.0))
+		for i in 6:
+			var t := i / 5.0
+			b.sphere(0.22 + 0.36 * t, Vector3(x + r.randf_range(-0.3, 0.3) * (1 + t) - 0.7 * t * t, y0 + 0.2 + 1.7 * t, r.randf_range(-0.3, 0.3)), m)
+	elif style.id == "ps1":
+		var m := style.lit(Color(0.7, 0.68, 0.85))
+		for i in 4:
+			var t := i / 3.0
+			b.box(Vector3.ONE * (0.35 + 0.4 * t), Vector3(x + r.randf_range(-0.2, 0.2) - 0.5 * t * t, y0 + 0.3 + 1.9 * t, r.randf_range(-0.2, 0.2)), m, Basis(Vector3(1, 1, 0).normalized(), 0.6 + t))
+	else:
+		for i in 6:
+			var t := i / 5.0
+			b.halo(Vector3(x + r.randf_range(-0.3, 0.3) * (1 + t) + 0.8 * t * t, y0 + 0.4 + 3.4 * t, r.randf_range(-0.3, 0.3)), Color(0.5, 0.38, 0.5), 1.0 + 2.4 * t, 0.5 * (1.0 - 0.6 * t))
+
+
+func _traffic_light(b: RacerGeo.Batch) -> void:
+	var pole := style.lit(Color(0.14, 0.14, 0.18))
+	var paint := style.road_paint()
+	for i in 12:
+		b.box(Vector3(0.62, 0.02, 3.2), Vector3(-6.6 + i * 1.2, 0.012, 4.0), paint)
+	b.box(Vector3(14.4, 0.02, 0.35), Vector3(0, 0.012, 7.4), paint)
+	for sx: float in [-1.0, 1.0]:
+		b.box(Vector3(0.26, 6.8, 0.26), Vector3(sx * 10.4, 3.56, 0), pole)
+		b.box(Vector3(7.2, 0.18, 0.18), Vector3(sx * 6.9, 6.7, 0), pole)
+		for hx: float in [4.4, 7.4]:
+			var p := Vector3(sx * hx, 6.0, 0)
+			b.box(Vector3(0.5, 1.4, 0.4), p, style.lit(Color(0.06, 0.06, 0.08)))
+			b.box(Vector3(0.7, 1.6, 0.06), p + Vector3(0, 0, -0.2), style.lit(Color(0.85, 0.7, 0.1)))
+			var cols := [Color(0.3, 0.03, 0.03), Color(0.3, 0.2, 0.02), Color(0.15, 1.0, 0.45)]
+			for i in 3:
+				var cc: Color = cols[i]
+				b.box(Vector3(0.3, 0.3, 0.06), p + Vector3(0, 0.43 - i * 0.43, 0.22), style.emit(cc, 2.2 if i == 2 else 0.3))
+			b.halo(p + Vector3(0, -0.43, 0.4), Color(0.1, 1.0, 0.4), 3.0, 0.9)
+		b.box(Vector3(0.4, 0.4, 0.2), Vector3(sx * 10.4, 2.6, 0.25), style.emit(Color(1.0, 0.25, 0.1), 1.2))
+
+
+func _gantry_frame(b: RacerGeo.Batch, half := 9.9) -> void:
+	var steel := style.lit(Color(0.22, 0.24, 0.3))
+	for sx: float in [-1.0, 1.0]:
+		b.box(Vector3(0.4, 8.6, 0.4), Vector3(sx * half, 4.3, 0), steel)
+	b.box(Vector3(half * 2.0 + 0.4, 0.3, 0.3), Vector3(0, 8.5, 0), steel)
+	b.box(Vector3(half * 2.0 + 0.4, 0.3, 0.3), Vector3(0, 6.4, 0), steel)
+
+
+func _sign_panel(b: RacerGeo.Batch, x: float, w: float, line1: String, line2: String, bg := Color(0.05, 0.42, 0.25), c2 := Color(1.0, 0.9, 0.3)) -> void:
+	b.box(Vector3(w + 0.2, 2.5, 0.12), Vector3(x, 7.45, 0.2), style.emit(Color(0.9, 0.9, 0.9), 0.5))
+	b.box(Vector3(w, 2.3, 0.14), Vector3(x, 7.45, 0.2), style.emit(bg, 0.55))
+	var fit := minf(0.6, w * 0.92 / maxf(1.0, line1.length() * 0.62))
+	b.label(line1, Vector3(x, 7.85 if line2 != "" else 7.45, 0.3), fit, Color(1, 1, 1))
+	if line2 != "":
+		b.label(line2, Vector3(x, 6.95, 0.3), minf(0.5, w * 0.92 / maxf(1.0, line2.length() * 0.62)), c2)
+	b.box(Vector3(0.5, 0.14, 0.3), Vector3(x, 8.9, 0.5), style.emit(Color(1.0, 0.95, 0.8), 1.5))
+
+
+func _gantry(b: RacerGeo.Batch, signs: Array) -> void:
+	_gantry_frame(b)
+	var xs := [-5.4, 0.0, 5.4]
+	for i in 3:
+		var sg: Array = signs[i]
+		_sign_panel(b, xs[i], 4.8, sg[0], sg[1])
+
+
+## Arrow made of boxes (fonts may lack arrow glyphs). dir: -1 left, 1 right, 0 down.
+func _arrow(b: RacerGeo.Batch, pos: Vector3, size: float, dir: float, mat: Material) -> void:
+	if dir == 0.0:
+		b.box(Vector3(size * 0.22, size * 0.7, 0.06), pos + Vector3(0, size * 0.15, 0), mat)
+		for k: float in [-1.0, 1.0]:
+			b.box(Vector3(size * 0.22, size * 0.55, 0.06), pos + Vector3(k * size * 0.17, -size * 0.22, 0), mat, Basis(Vector3.BACK, k * 0.75))
+		return
+	b.box(Vector3(size * 0.8, size * 0.22, 0.06), pos - Vector3(dir * size * 0.12, 0, 0), mat)
+	for k: float in [-1.0, 1.0]:
+		b.box(Vector3(size * 0.55, size * 0.22, 0.06), pos + Vector3(dir * size * 0.26, k * size * 0.17, 0), mat, Basis(Vector3.BACK, -k * dir * 0.75))
+
+
+func _fork_sign(b: RacerGeo.Batch, text: String) -> void:
+	_gantry_frame(b)
+	var white := style.emit(Color(1, 1, 1), 1.2)
+	_sign_panel(b, -5.4, 6.6, "LEFT 2 LANES", "HARBOR SIDE", Color(0.05, 0.25, 0.6))
+	_sign_panel(b, 5.4, 6.6, "RIGHT 2 LANES", "MARKET SIDE", Color(0.05, 0.25, 0.6))
+	_arrow(b, Vector3(-8.0, 5.6, 0.3), 1.3, -1.0, white)
+	_arrow(b, Vector3(8.0, 5.6, 0.3), 1.3, 1.0, white)
+	b.box(Vector3(7.0, 1.0, 0.14), Vector3(0, 9.4, 0.1), style.emit(Color(1.0, 0.8, 0.1), 1.0))
+	b.label(text, Vector3(0, 9.4, 0.2), 0.62, Color(0.05, 0.05, 0.05))
+	for sx: float in [-1.0, 1.0]:
+		b.halo(Vector3(sx * 5.4, 7.45, 0.6), Color(0.3, 0.5, 1.0), 9.0, 0.3)
+
+
+## Chevron boards and a lit bollard where the median starts.
+func _fork_nose(b: RacerGeo.Batch, s: float) -> void:
+	var yellow := style.emit(Color(1.0, 0.8, 0.1), 1.2)
+	for k in 4:
+		var ss := s + k * 9.0
+		var m := RacerTrack.split(ss)
+		b.xf = track.xf(ss, 0.0)
+		var w := clampf(m * 1.4, 1.2, 3.2)
+		b.box(Vector3(w * 2.0, 1.5, 0.2), Vector3(0, 1.3, 0), yellow)
+		b.box(Vector3(0.2, 0.9, 0.2), Vector3(0, 0.45, 0), style.lit(Color(0.16, 0.16, 0.2)))
+		var blk := style.emit(Color(0.04, 0.04, 0.04))
+		_arrow(b, Vector3(-w * 0.5, 1.3, 0.12), minf(1.2, w * 0.8), -1.0, blk)
+		_arrow(b, Vector3(w * 0.5, 1.3, 0.12), minf(1.2, w * 0.8), 1.0, blk)
+		b.halo(Vector3(0, 1.3, 0.4), Color(1.0, 0.8, 0.1), 5.0, 0.4)
+
+
+## Overhead warning: lane signals (red X on lanes 0-2, green arrow on the ramp lane) + flashers.
+func _train_sign(b: RacerGeo.Batch, root: Node3D, dist_text: String) -> void:
+	_gantry_frame(b)
+	b.box(Vector3(11.2, 2.5, 0.12), Vector3(-2.6, 7.45, 0.2), style.emit(Color(0.9, 0.9, 0.9), 0.5))
+	b.box(Vector3(11.0, 2.3, 0.14), Vector3(-2.6, 7.45, 0.2), style.emit(Color(0.75, 0.1, 0.08), 0.7))
+	b.label("TRAIN CROSSING  %s" % dist_text, Vector3(-2.6, 7.95, 0.3), 0.66, Color(1, 1, 1))
+	b.label("RAMP", Vector3(-5.6, 6.95, 0.3), 0.7, Color(1.0, 0.9, 0.3))
+	_arrow(b, Vector3(-3.3, 6.95, 0.3), 1.1, 1.0, style.emit(Color(1.0, 0.9, 0.3), 1.5))
+	b.label("RIGHT LANE", Vector3(-0.1, 6.95, 0.3), 0.7, Color(1.0, 0.9, 0.3))
+	var red := style.emit(Color(1.0, 0.1, 0.1), 2.0)
+	var green := style.emit(Color(0.15, 1.0, 0.4), 2.2)
+	for lane in 4:
+		var x: float = [-5.4, -1.8, 1.8, 5.4][lane]
+		b.box(Vector3(1.5, 1.5, 0.2), Vector3(x, 5.5, 0.1), style.lit(Color(0.04, 0.04, 0.06)))
+		if lane < 3:
+			for k: float in [-1.0, 1.0]:
+				b.box(Vector3(1.3, 0.22, 0.06), Vector3(x, 5.5, 0.22), red, Basis(Vector3.BACK, k * PI / 4.0))
+			b.halo(Vector3(x, 5.5, 0.5), Color(1.0, 0.1, 0.1), 3.0, 0.6)
+		else:
+			_arrow(b, Vector3(x, 5.5, 0.22), 1.25, 0.0, green)
+			b.halo(Vector3(x, 5.5, 0.5), Color(0.1, 1.0, 0.4), 4.0, 0.8)
+	# Big green panel over the ramp lane.
+	b.box(Vector3(3.6, 2.3, 0.14), Vector3(7.0, 7.45, 0.2), style.emit(Color(0.05, 0.5, 0.25), 0.8))
+	b.label("JUMP", Vector3(7.0, 7.85, 0.3), 0.7, Color(1, 1, 1))
+	b.label("LANE 4", Vector3(7.0, 6.95, 0.3), 0.5, Color(1.0, 0.9, 0.3))
+	_flasher_pair(root, b.xf, Vector3(-9.2, 9.3, 0.2), Vector3(-7.6, 9.3, 0.2), Color(1.0, 0.6, 0.05))
+	_flasher_pair(root, b.xf, Vector3(7.6, 9.3, 0.2), Vector3(9.2, 9.3, 0.2), Color(1.0, 0.6, 0.05))
+
+
+func _flasher_pair(root: Node3D, xf: Transform3D, pa: Vector3, pb: Vector3, c: Color) -> void:
+	var pair: Array = []
+	for p in [pa, pb]:
+		var pp: Vector3 = p
+		var n := Node3D.new()
+		n.transform = xf * Transform3D(Basis.IDENTITY, pp)
+		root.add_child(n)
+		var fb := RacerGeo.Batch.new(style)
+		fb.cyl(0.42, 0.2, Vector3.ZERO, style.emit(c, 2.4), "z", 10)
+		fb.halo(Vector3(0, 0, 0.3), c, 5.0, 1.0)
+		fb.build(n)
+		pair.append(n)
+	flashers.append(pair)
+
+
+func _crossing(b: RacerGeo.Batch, root: Node3D) -> void:
+	var T := RacerTrack
+	var steel := style.lit(Color(0.45, 0.45, 0.5), 1.0)
+	var bed := style.lit(Color(0.13, 0.11, 0.1))
+	# Rail bed and rails (local X = along the railway).
+	b.box(Vector3(320.0, 0.04, 4.6), Vector3(0, 0.02, 0), bed)
+	for i in 80:
+		b.box(Vector3(0.3, 0.06, 2.8), Vector3(-158.0 + i * 4.0, 0.05, 0), style.lit(Color(0.22, 0.16, 0.12)))
+	for rz: float in [-0.75, 0.75]:
+		b.box(Vector3(320.0, 0.12, 0.1), Vector3(0, 0.1, rz), steel)
+	# Stop line + gate over lanes 0-2 (the three left lanes).
+	var paint := style.road_paint()
+	b.box(Vector3(11.0, 0.02, 0.4), Vector3(-1.9, 0.012, T.GATE + 2.4), paint)
+	var red := style.emit(Color(0.95, 0.1, 0.1), 1.3)
+	var white := style.emit(Color(0.95, 0.95, 0.95), 0.9)
+	for i in 13:
+		b.box(Vector3(1.0, 0.22, 0.16), Vector3(-8.9 + i * 1.0, 1.15, T.GATE), red if i % 2 == 0 else white)
+		if i % 3 == 1:
+			b.box(Vector3(0.14, 0.14, 0.1), Vector3(-8.9 + i * 1.0, 1.36, T.GATE + 0.06), style.emit(Color(1.0, 0.15, 0.1), 2.4))
+			b.halo(Vector3(-8.9 + i * 1.0, 1.36, T.GATE + 0.3), Color(1.0, 0.1, 0.1), 2.0, 0.7)
+	b.box(Vector3(0.4, 1.4, 0.4), Vector3(-9.7, 0.7, T.GATE), style.lit(Color(0.85, 0.7, 0.1)))
+	b.box(Vector3(0.12, 1.1, 0.12), Vector3(3.55, 0.55, T.GATE), style.lit(Color(0.85, 0.7, 0.1)))
+	# Crossbucks with flashing lights on both sides.
+	for sx: float in [-1.0, 1.0]:
+		var x := sx * 10.6
+		b.box(Vector3(0.2, 5.0, 0.2), Vector3(x, 2.66, T.GATE + 1.0), style.lit(Color(0.75, 0.75, 0.8)))
+		for k: float in [-1.0, 1.0]:
+			b.box(Vector3(2.2, 0.3, 0.06), Vector3(x, 4.7, T.GATE + 1.12), white, Basis(Vector3.BACK, k * 0.6))
+		b.box(Vector3(1.9, 0.6, 0.12), Vector3(x, 3.5, T.GATE + 1.08), style.lit(Color(0.05, 0.05, 0.06)))
+		_flasher_pair(root, b.xf, Vector3(x - 0.55, 3.5, T.GATE + 1.2), Vector3(x + 0.55, 3.5, T.GATE + 1.2), Color(1.0, 0.1, 0.08))
+	# The ramp: right lane only.
+	var rl: float = T.RAMP_START - T.RAMP_END
+	var orange := style.lit(Color(0.95, 0.5, 0.08))
+	b.add(RacerGeo.loft("ramp", [
+		[-rl * 0.5, RacerGeo.ring(0.0, T.RAMP_H * 0.5, T.RAMP_H, 1.75, 1.75, 1.75)],
+		[rl * 0.5, RacerGeo.ring(0.0, 0.01, 0.03, 1.75, 1.75, 1.75)]]), Transform3D(Basis.IDENTITY, Vector3(5.4, 0, (T.RAMP_START + T.RAMP_END) * 0.5)), orange)
+	var slope := Basis(Vector3.RIGHT, atan2(T.RAMP_H, rl))
+	var green := style.emit(Color(0.2, 1.0, 0.45), 1.8)
+	for k in 4:
+		var f := (k + 0.6) / 4.6
+		var cz: float = lerpf(T.RAMP_START, T.RAMP_END, f)
+		var cy: float = T.RAMP_H * f + 0.05
+		for q: float in [-1.0, 1.0]:
+			b.box(Vector3(1.5, 0.04, 0.4), Vector3(5.4 + q * 0.55, cy, cz), green, slope * Basis(Vector3.UP, q * 0.6))
+	for q: float in [-1.0, 1.0]:
+		b.box(Vector3(0.12, 0.3, rl), Vector3(5.4 + q * 1.75, T.RAMP_H * 0.5 + 0.2, (T.RAMP_START + T.RAMP_END) * 0.5), style.emit(Color(1.0, 0.85, 0.1), 1.2), slope)
+		b.halo(Vector3(5.4 + q * 1.75, T.RAMP_H + 0.3, T.RAMP_END), Color(0.2, 1.0, 0.45), 4.0, 0.7)
+	b.box(Vector3(3.5, T.RAMP_H, 0.3), Vector3(5.4, T.RAMP_H * 0.5, T.RAMP_END - 0.15), style.lit(Color(0.2, 0.2, 0.24)))
+	# Landing zone markings.
+	for k in 3:
+		b.box(Vector3(2.6, 0.02, 0.5), Vector3(5.4, 0.012, -26.0 - k * 4.0), style.emit(Color(0.2, 1.0, 0.45), 0.8))
+	# The train: identical lit carriages, moved by the game along local X.
+	var tb := RacerGeo.Batch.new(style)
+	var hull := style.lit(Color(0.7, 0.72, 0.8))
+	tb.box(Vector3(15.0, 2.3, 2.9), Vector3(0, 1.75, 0), hull)
+	tb.box(Vector3(13.6, 0.85, 2.96), Vector3(0, 2.2, 0), style.emit(Color(1.0, 0.95, 0.7), 0.9))
+	tb.box(Vector3(15.02, 0.3, 2.96), Vector3(0, 1.1, 0), style.lit(Color(0.9, 0.3, 0.2)))
+	for k in 6:
+		tb.box(Vector3(0.3, 0.85, 3.0), Vector3(-6.0 + k * 2.4, 2.2, 0), hull)
+	for bx: float in [-5.0, 5.0]:
+		tb.box(Vector3(3.0, 0.6, 2.4), Vector3(bx, 0.42, 0), style.lit(Color(0.06, 0.06, 0.08)))
+	tb.box(Vector3(0.9, 0.14, 0.5), Vector3(0, 2.97, 0), style.lit(Color(0.3, 0.3, 0.35)))
+	var parts := tb.parts()
+	var train := Node3D.new()
+	train.transform = b.xf
+	root.add_child(train)
+	train_cars.clear()
+	for i in TRAIN_CARS:
+		var car := Node3D.new()
+		RacerGeo.instance_parts(parts, car, style)
+		train.add_child(car)
+		train_cars.append(car)
+	set_train_phase(0.0)
+
+
+## Slide the (endless) train along the rails.
+func set_train_phase(x: float) -> void:
+	var span := TRAIN_CARS * TRAIN_PITCH
+	for i in train_cars.size():
+		if is_instance_valid(train_cars[i]):
+			train_cars[i].position.x = fposmod(i * TRAIN_PITCH + x, span) - span * 0.5
+
+
+## Elevated rail bridge with a parked train and a district sign.
+func _bridge(b: RacerGeo.Batch) -> void:
+	var conc := style.lit(Color(0.3, 0.3, 0.38) if style.id != "rain" else Color(0.12, 0.12, 0.15))
+	var steel := style.lit(Color(0.22, 0.24, 0.3))
+	b.box(Vector3(90.0, 1.8, 9.0), Vector3(0, 11.4, 0), conc)
+	for px: float in [-30.0, -12.0, 12.0, 30.0]:
+		b.box(Vector3(1.6, 10.5, 3.0), Vector3(px, 5.25, 0), conc)
+	b.box(Vector3(90.0, 0.12, 0.12), Vector3(0, 10.4, 4.55), style.emit(Color(0.1, 0.9, 1.0), 1.5))
+	b.box(Vector3(90.0, 0.9, 0.2), Vector3(0, 12.6, 4.4), steel)
+	b.label("NEON DISTRICT", Vector3(0, 11.45, 4.56), 1.3, Color(1.0, 0.3, 0.7))
+	var hull := style.lit(Color(0.7, 0.72, 0.8))
+	for i in 4:
+		var tx := -26.0 + i * 16.6
+		b.box(Vector3(16.0, 3.2, 3.0), Vector3(tx, 14.6, 0), hull)
+		b.box(Vector3(14.6, 1.1, 3.06), Vector3(tx, 15.1, 0), style.emit(Color(1.0, 0.95, 0.7), 1.0))
+		b.box(Vector3(16.02, 0.3, 3.06), Vector3(tx, 13.6, 0), style.lit(Color(0.9, 0.3, 0.2)))
+		for k in 6:
+			b.box(Vector3(0.3, 1.1, 3.1), Vector3(tx - 6.0 + k * 2.4, 15.1, 0), hull)
+
+
+func _finish(b: RacerGeo.Batch, text: String) -> void:
+	var white := style.emit(Color(1, 1, 1), 1.3)
+	var dark := style.emit(Color(0.04, 0.04, 0.04))
+	for sx: float in [-1.0, 1.0]:
+		b.box(Vector3(0.5, 8.0, 0.5), Vector3(sx * 9.6, 4.0, 0), white)
+		b.halo(Vector3(sx * 9.6, 7.5, 0.5), Color(1, 1, 1), 6.0, 0.5)
+	for i in 19:
+		for r in 2:
+			b.box(Vector3(1.0, 0.6, 0.3), Vector3(-9.0 + i * 1.0, 7.3 + r * 0.6, 0), white if (i + r) % 2 == 0 else dark)
+	b.box(Vector3(8.0, 1.3, 0.2), Vector3(0, 9.3, 0), style.emit(Color(1.0, 0.15, 0.6), 1.2))
+	b.label(text, Vector3(0, 9.3, 0.12), 1.0, Color(1, 1, 1), 0.0, true)
+	# Chequered line on the road.
+	var paint := style.road_paint()
+	for i in 15:
+		for r in 2:
+			if (i + r) % 2 == 0:
+				b.box(Vector3(1.0, 0.02, 1.0), Vector3(-7.0 + i * 1.0, 0.012, -0.5 + r * 1.0), paint)
+
+
+# ---------------------------------------------------------------- skyline
+
+## Distant skyline ring; the game parents it to a node that only turns with the track.
+func build_skyline(parent: Node3D) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var b := RacerGeo.Batch.new(style)
+	for i in 72:
+		var a := TAU * i / 72.0 + rng.randf_range(-0.02, 0.02)
+		var r := rng.randf_range(620.0, 760.0)
+		var h := rng.randf_range(60.0, 170.0)
+		var w := rng.randf_range(24.0, 48.0)
+		b.xf = Transform3D(Basis(Vector3.UP, -a), Vector3(sin(a) * r, 0, -cos(a) * r))
+		b.box(Vector3(w, h, w), Vector3(0, h * 0.5, 0), style.building(i, true))
+		if rng.randf() < 0.35:
+			b.box(Vector3(1.6, 1.6, 1.6), Vector3(0, h + 7.0, 0), style.emit(Color(1.0, 0.1, 0.1), 2.0))
+			b.box(Vector3(0.6, 7.0, 0.6), Vector3(0, h + 3.5, 0), style.lit(Color(0.1, 0.1, 0.14)))
+	b.build(parent)

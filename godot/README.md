@@ -33,20 +33,20 @@ The main menu has the polished games plus Calibrate. Older experiments live unde
 
 | Main | |
 |---|---|
-| **Lane Racer** | Eyes-only street race through night traffic. **Eyes open = gas** (squint to ease off), **both eyes closed = hard brake**, **look at a lane** to slide into it, lane by lane. Near misses give a speed kick. Option: **manual gears**, where you **wink your right eye** to shift up; shift in the green zone for a Perfect Shift. Race 4 km against the clock. Without eyelid data (see below), gas is automatic and closing your eyes brakes. Desktop: mouse = gaze, Space = brake, S = squint, G = right wink. |
-| **Beat Tunnel** | Fly through an ever-changing neon tunnel to an original EDM track. **Look at each gate** as it crosses the white ring (on the beat). **Stare at an instrument orb** (bass, percussion, lead, chords) to fade it in or out. **Tilt your head** for a filter sweep, **nod on the beat** for a groove multiplier, **close your eyes** for a reverb wash, **double blink** for a crash cymbal. A fuller mix and good hits fill the energy bar; when it's full, the **DROP** hits (8 bars, double points, new tunnel look). 64 bars per set. Desktop: mouse = gaze, Space = close eyes, N = nod. |
+| **Lane Racer** | Eyes-only street race through night traffic. **Eyes open = gas** (squint to ease off), **both eyes closed = hard brake**, **look at a lane** to slide into it, lane by lane. Near misses give a speed kick. Option: **manual gears**, where you **wink your right eye** to shift up; shift in the green zone for a Perfect Shift. The 3.3 km course (about a minute) has gentle curves, a **fork** (the road splits into two 2-lane branches around a median: the two left lanes go left, the two right lanes go right, no crossing until they merge), and a **train crossing**: the gates are down on the three left lanes and the **right lane has a ramp** that jumps the train (signs, flashing lights and a bell start 400 m before). You sit raised behind the car so you can see the road over it. **Three looks**: CEL (toon + ink outlines), PS1 (low-poly, pixel textures, fog) and RAIN (wet neon reflections). Pick one with the **Style** card on the start screen, or switch any time with the **B / Y** controller button (desktop: **V**); the choice is saved. Without eyelid data (see below), gas is automatic and closing your eyes brakes. Desktop: mouse = gaze, Space = brake, S = squint, G = right wink. |
 | **Funny Face** | Gus copies your head and eyes; grab and stretch him with the triggers. |
 | **Calibrate** | 15 dots; fits and saves a per-user gaze correction. |
 
 | Archive | |
 |---|---|
+| **Beat Tunnel** | Fly through an ever-changing neon tunnel to an original EDM track. **Look at each gate** as it crosses the white ring (on the beat). **Stare at an instrument orb** (bass, percussion, lead, chords) to fade it in or out. **Tilt your head** for a filter sweep, **nod on the beat** for a groove multiplier, **close your eyes** for a reverb wash, **double blink** for a crash cymbal. A fuller mix and good hits fill the energy bar; when it's full, the **DROP** hits (8 bars, double points, new tunnel look). 64 bars per set. Desktop: mouse = gaze, Space = close eyes, N = nod. |
 | **Gaze Test** | 9 dots; measures tracking error and which way it leans. |
 | **Orb Pop** | Look at orbs to pop them. |
 | **Fire & Ice Panda** | Look at a ball; left trigger = fire, right trigger = ice. |
 | **Stare Bloom** | Passthrough with blooms that grow where you stare, plus an eye trail. |
 | **Eye Reader** | Says what it thinks your eyes did; shows live eyelid data. |
 
-The music in Beat Tunnel is synthesized by the game itself (`scripts/edm_synth.gd`) in about a second when the game starts. There are no audio files.
+The music in Beat Tunnel (Archive) is synthesized by the game itself (`scripts/edm_synth.gd`) in about a second when the game starts. There are no audio files.
 
 ### What the eyes can register
 From the gaze direction alone, which always works:
@@ -88,7 +88,8 @@ Splats are rendered by the MIT-licensed [gdgs](https://github.com/ReconWorldLab/
 - `scripts/calib_fit.gd`: calibration fitting (affine map in head-local degrees).
 - `scripts/eye_signals.gd`: turns eye samples into events (blink, stare, glance, roll, wink, squint, ...).
 - `scripts/osc_receiver.gd`: receives SteamVR's OSC messages (eyelid openness).
-- `scripts/games/lane_racer.gd`, `scripts/games/beat_tunnel.gd`: the main games. `scripts/edm_synth.gd` renders the music stems; `scripts/engine_sound.gd` is the racer's engine.
+- `scripts/games/lane_racer.gd`: the main game (rules, HUD, traffic, jump). Its world lives in `scripts/racer/`: `racer_track.gd` (centreline with curves, the fork, the train crossing; everything is placed by distance + lateral offset), `racer_city.gd` (road, buildings, props and landmarks, built in 120 m chunks ahead of the car), `racer_cars.gd` (player car and traffic), `racer_geo.gd` (mesh helpers; merges parts into one mesh per chunk), `racer_style.gd` + `racer_shaders.gd` (the three looks: every material comes from the style, so switching look = rebuild with another style). `scripts/engine_sound.gd` is the engine. Dev: `-- --start=laneracer --racer-auto` lets it pick lanes itself.
+- `scripts/games/beat_tunnel.gd` (archived) with `scripts/edm_synth.gd`, which renders its music stems.
 - `scripts/games/funny_face.gd`: Gus. The head is a soft mesh with a spring per vertex; features ride on their nearest vertex.
 - `shaders/stare_bloom.gdshader`: the bloom effect.
 - `scripts/games/`: one script per game, each with `ID`, `TITLE`, `BLURB`, `start(ctx)` and `tick(delta)`; optional `stop()`, `on_button(name, hand)`, `on_button_release(name, hand)`, and constants `PASSTHROUGH`, `ENDLESS`, `HIDE_CURSOR`.

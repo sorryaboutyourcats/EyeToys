@@ -1,0 +1,391 @@
+class_name RacerStyle
+extends RefCounted
+## One of Lane Racer's three looks. Builders ask it for materials by role
+## (lit paint, emissive, glass, building, road...) and never touch shaders
+## directly, so switching style = make a new RacerStyle and rebuild the visuals.
+##   cel  : toon bands, flat colours, ink outlines that fade with distance.
+##   ps1  : low-poly, pixel textures, vertex lighting, fog, banding. VR-safe:
+##          full resolution, no vertex snapping, no affine warp.
+##   rain : wet asphalt that reflects the emissive parts of the city, bloom,
+##          halos, sparse rain.
+
+const STYLES := ["cel", "ps1", "rain"]
+const NAMES := {"cel": "CEL", "ps1": "PS1", "rain": "RAIN"}
+const LIGHT := Vector3(-0.45, 0.85, 0.3)
+## Environment properties a style may change; the game saves and restores them.
+const ENV_PROPS := ["background_mode", "background_color", "sky", "sky_rotation", "ambient_light_source",
+	"ambient_light_color", "ambient_light_energy", "tonemap_mode", "glow_enabled", "glow_intensity",
+	"glow_bloom", "glow_hdr_threshold", "glow_blend_mode", "fog_enabled", "fog_light_color", "fog_density",
+	"fog_sky_affect"]
+
+static var _shaders := {}
+static var _texs := {}
+static var _font: Font
+
+var id := "cel"
+var fog_col := Color(0.16, 0.07, 0.3)
+var halos := false
+var cache := {}                            # for builders: reusable geometry made with this style's materials
+var _mats := {}
+var _mirrors := {}                         # Material -> mirrored-copy Material (rain)
+var _lit_shader_mats: Array[ShaderMaterial] = []
+var _halo_mat: Material
+var _halo_mesh: QuadMesh
+
+
+static func next_id(cur: String) -> String:
+	return STYLES[(STYLES.find(cur) + 1) % STYLES.size()]
+
+
+func _init(p_id: String) -> void:
+	id = p_id if p_id in STYLES else "cel"
+	match id:
+		"cel": fog_col = Color(0.16, 0.07, 0.3)
+		"ps1": fog_col = Color(0.09, 0.06, 0.2)
+		_: fog_col = Color(0.05, 0.03, 0.09)
+	halos = id == "rain"
+	if _font == null:
+		var sf := SystemFont.new()
+		sf.font_names = PackedStringArray(["Inter", "Arial Black", "Impact", "Arial", "sans-serif"])
+		sf.font_weight = 800
+		_font = sf
+
+
+# ---------------------------------------------------------------- environment
+
+func apply_environment(env: Environment) -> void:
+	env.sky = null
+	env.sky_rotation = Vector3.ZERO
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = fog_col
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.6, 0.65, 0.8)
+	env.ambient_light_energy = 0.5
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.glow_enabled = false
+	env.fog_enabled = false
+	match id:
+		"cel":
+			var sky := Sky.new()
+			sky.sky_material = _sm("CEL_SKY", {"fog_color": fog_col})
+			sky.radiance_size = Sky.RADIANCE_SIZE_32
+			env.sky = sky
+			env.background_mode = Environment.BG_SKY
+		"rain":
+			var sky := Sky.new()
+			var sm := ProceduralSkyMaterial.new()
+			sm.sky_top_color = Color(0.01, 0.01, 0.03)
+			sm.sky_horizon_color = Color(0.30, 0.08, 0.30)
+			sm.sky_curve = 0.08
+			sm.ground_bottom_color = Color(0.0, 0.0, 0.01)
+			sm.ground_horizon_color = Color(0.10, 0.04, 0.14)
+			sm.sun_angle_max = 0.0
+			sky.sky_material = sm
+			sky.radiance_size = Sky.RADIANCE_SIZE_64
+			env.sky = sky
+			env.background_mode = Environment.BG_SKY
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+			env.ambient_light_energy = 1.2
+			env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+			env.glow_enabled = true
+			env.glow_intensity = 0.7
+			env.glow_bloom = 0.08
+			env.glow_hdr_threshold = 1.0
+			env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+			env.fog_enabled = true
+			env.fog_light_color = Color(0.11, 0.06, 0.17)
+			env.fog_density = 0.0055
+			env.fog_sky_affect = 0.3
+
+
+## Rotate the moonlight with the scrolling world (yaw = world node's rotation.y).
+func set_light_yaw(yaw: float) -> void:
+	var l := Basis(Vector3.UP, yaw) * LIGHT
+	for m in _lit_shader_mats:
+		m.set_shader_parameter("light_dir", l)
+
+
+# ---------------------------------------------------------------- materials
+
+static func shader(shader_name: String) -> Shader:
+	if not _shaders.has(shader_name):
+		var s := Shader.new()
+		s.code = (RacerShaders as Script).get_script_constant_map()[shader_name]
+		_shaders[shader_name] = s
+	return _shaders[shader_name]
+
+
+func _sm(shader_name: String, params: Dictionary, track_light := false) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = shader(shader_name)
+	for k in params:
+		m.set_shader_parameter(k, params[k])
+	if track_light:
+		_lit_shader_mats.append(m)
+	return m
+
+
+static func scaled(c: Color, k: float) -> Color:
+	return Color(c.r * k, c.g * k, c.b * k, c.a)
+
+
+## Lit surface. gloss > 0 = car paint / glassy.
+func lit(c: Color, gloss := 0.0, tex := "grain", uvs := Vector2(0.5, 0.5)) -> Material:
+	var key := "L%s%.2f%s%s" % [c.to_html(), gloss, tex, uvs]
+	if _mats.has(key):
+		return _mats[key]
+	var m: Material
+	match id:
+		"cel":
+			m = _sm("CEL", {"albedo": c, "lit": 1.0, "gloss": gloss, "fog_color": fog_col}, true)
+		"ps1":
+			var t := tex_get(tex)
+			m = _sm("PS1", {"tint": c, "tex": t, "uv_scale": uvs, "tex_res": Vector2(t.get_size()), "fog_color": fog_col}, true)
+		_:
+			var s := StandardMaterial3D.new()
+			s.albedo_color = c
+			s.metallic = 0.8 if gloss > 0.0 else 0.15
+			s.roughness = 0.16 if gloss > 0.0 else 0.5
+			m = s
+	_mats[key] = m
+	return m
+
+
+## Self-lit surface (lamps, signs, tail lights). In rain it glows and is reflected by the road.
+func emit(c: Color, energy := 1.0) -> Material:
+	var key := "E%s%.2f" % [c.to_html(), energy]
+	if _mats.has(key):
+		return _mats[key]
+	var m: Material
+	match id:
+		"cel":
+			m = _sm("CEL", {"albedo": c, "lit": 0.0, "fog_color": fog_col})
+		"ps1":
+			m = _sm("PS1", {"tint": c, "tex": tex_get("white"), "emit": 1.0, "fog_color": fog_col, "fog_amt": 0.8})
+		_:
+			var s := StandardMaterial3D.new()
+			s.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			s.albedo_color = scaled(c, 1.3 * energy)
+			m = s
+			if c.get_luminance() * energy > 0.12:
+				var r := s.duplicate() as StandardMaterial3D
+				r.cull_mode = BaseMaterial3D.CULL_DISABLED
+				_mirrors[m] = r
+	_mats[key] = m
+	return m
+
+
+func glass() -> Material:
+	if id == "rain":
+		if not _mats.has("glass"):
+			var s := StandardMaterial3D.new()
+			s.albedo_color = Color(0.02, 0.03, 0.05)
+			s.metallic = 0.9
+			s.roughness = 0.06
+			_mats["glass"] = s
+		return _mats["glass"]
+	return lit(Color(0.07, 0.1, 0.2), 1.0)
+
+
+## Building wall with lit windows (drawn in the shader / a pixel texture: no window geometry).
+func building(i: int, far := false) -> Material:
+	var key := "B%d%s" % [i % 12, far]
+	if _mats.has(key):
+		return _mats[key]
+	var m: Material
+	match id:
+		"cel":
+			var pal := [Color(0.16, 0.22, 0.55), Color(0.38, 0.17, 0.55), Color(0.1, 0.38, 0.5), Color(0.55, 0.2, 0.35), Color(0.24, 0.24, 0.45), Color(0.5, 0.32, 0.18)]
+			var c: Color = pal[i % pal.size()]
+			if far:
+				c = c.lerp(fog_col, 0.35)
+			m = _sm("CEL", {"albedo": c, "lit": 1.0, "windows": 1.0, "seed": float(i % 12) * 1.37, "fog_color": fog_col}, true)
+		"ps1":
+			m = _sm("PS1", {"tint": Color(1, 1, 1), "tex": tex_get("bld%d" % (i % 4)), "uv_scale": Vector2(0.1, 0.1), "tex_res": Vector2(32, 32),
+				"fog_color": fog_col, "fog_amt": 0.85 if far else 1.0, "emit": 0.5 if far else 0.0}, true)
+		_:
+			var pal2 := [Color(0.17, 0.19, 0.28), Color(0.24, 0.17, 0.28), Color(0.14, 0.21, 0.25), Color(0.22, 0.2, 0.2)]
+			var p := {"albedo": pal2[i % pal2.size()], "seed": float(i % 12) * 1.37, "glow": 1.4 if far else 2.0}
+			m = _sm("RAIN_BUILDING", p, true)
+			if not far:
+				# Reflection: windows only (walls black), so the road mirrors just the lights.
+				var r := _sm("RAIN_BUILDING", p)
+				r.set_shader_parameter("wall", 0.0)
+				_mirrors[m] = r
+	_mats[key] = m
+	return m
+
+
+func road() -> Material:
+	if not _mats.has("road"):
+		match id:
+			"cel": _mats["road"] = _sm("CEL_ROAD", {"fog_color": fog_col})
+			"ps1": _mats["road"] = _sm("PS1", {"road": 1.0, "tex": tex_get("white"), "fog_color": fog_col}, true)
+			_:
+				var m := _sm("RAIN_ROAD", {})
+				m.render_priority = -5
+				_mats["road"] = m
+	return _mats["road"]
+
+
+func walk() -> Material:
+	if not _mats.has("walk"):
+		match id:
+			"cel": _mats["walk"] = lit(Color(0.42, 0.4, 0.5))
+			"ps1": _mats["walk"] = lit(Color(1, 1, 1), 0.0, "walk", Vector2(1, 1))
+			_:
+				var s := StandardMaterial3D.new()
+				s.albedo_color = Color(0.09, 0.09, 0.11)
+				s.roughness = 0.28
+				s.metallic = 0.3
+				_mats["walk"] = s
+	return _mats["walk"]
+
+
+func ground() -> Material:
+	return lit(Color(0.05, 0.05, 0.09))
+
+
+func curb() -> Material:
+	return lit(Color(0.6, 0.6, 0.68) if id != "rain" else Color(0.16, 0.16, 0.18))
+
+
+func road_paint() -> Material:
+	return lit(Color(0.85, 0.85, 0.8) if id != "rain" else Color(0.32, 0.32, 0.34))
+
+
+## Additive glow plane (underglow, headlight throw, lane marker).
+func add(c: Color, tex := "radial") -> StandardMaterial3D:
+	var key := "A%s%s" % [c.to_html(), tex]
+	if _mats.has(key):
+		return _mats[key]
+	var s := StandardMaterial3D.new()
+	s.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	s.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	s.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	s.albedo_color = c
+	if tex != "":
+		s.albedo_texture = tex_get(tex)
+	s.cull_mode = BaseMaterial3D.CULL_DISABLED
+	s.disable_fog = true
+	_mats[key] = s
+	return s
+
+
+func halo_material() -> Material:
+	if _halo_mat == null:
+		var s := StandardMaterial3D.new()
+		s.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		s.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		s.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		s.albedo_texture = tex_get("radial")
+		s.vertex_color_use_as_albedo = true
+		s.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		s.billboard_keep_scale = true
+		s.disable_fog = true
+		_halo_mat = s
+	return _halo_mat
+
+
+func halo_mesh() -> QuadMesh:
+	if _halo_mesh == null:
+		_halo_mesh = QuadMesh.new()
+		_halo_mesh.size = Vector2(1, 1)
+	return _halo_mesh
+
+
+func reflects(m: Material) -> bool:
+	return _mirrors.has(m)
+
+
+func mirror_of(m: Material) -> Material:
+	return _mirrors[m]
+
+
+# ---------------------------------------------------------------- text
+
+func label(text: String, h: float, col: Color, outline := false) -> Label3D:
+	var l := Label3D.new()
+	l.text = text
+	l.font = _font
+	if id == "ps1":
+		# Few, fat pixels.
+		l.font_size = 20
+		l.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		l.visibility_range_end = 170.0
+	else:
+		l.font_size = 96
+		l.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		l.visibility_range_end = 300.0
+	l.pixel_size = h / l.font_size
+	l.modulate = scaled(col, 1.5) if id == "rain" else col
+	l.outline_size = 0
+	if outline:
+		l.outline_size = 16 if id != "ps1" else 4
+		l.outline_modulate = Color(0.05, 0.02, 0.12)
+	l.alpha_cut = Label3D.ALPHA_CUT_DISCARD
+	l.shaded = false
+	l.double_sided = false
+	return l
+
+
+# ---------------------------------------------------------------- textures
+
+static func tex_get(tex_name: String) -> Texture2D:
+	if _texs.has(tex_name):
+		return _texs[tex_name]
+	var r := RandomNumberGenerator.new()
+	r.seed = hash(tex_name)
+	var img: Image
+	if tex_name == "beam":
+		img = Image.create(32, 64, false, Image.FORMAT_RGBA8)
+		for y in 64:
+			for x in 32:
+				var u := (x + 0.5) / 32.0 * 2.0 - 1.0
+				var v := (y + 0.5) / 64.0
+				var spread := lerpf(1.0, 0.55, v)
+				img.set_pixel(x, y, Color(1, 1, 1, pow(v, 1.6) * clampf(1.0 - pow(absf(u) / spread, 2.0), 0.0, 1.0)))
+	elif tex_name == "radial":
+		img = Image.create(64, 64, false, Image.FORMAT_RGBA8)
+		for y in 64:
+			for x in 64:
+				var d := Vector2(x - 31.5, y - 31.5).length() / 32.0
+				var a := clampf(1.0 - d, 0.0, 1.0)
+				img.set_pixel(x, y, Color(1, 1, 1, a * a * 0.45 + (0.55 * clampf(1.0 - d / 0.18, 0.0, 1.0))))
+	elif tex_name == "white":
+		img = Image.create(2, 2, false, Image.FORMAT_RGB8)
+		img.fill(Color(1, 1, 1))
+	elif tex_name == "grain":
+		img = Image.create(16, 16, false, Image.FORMAT_RGB8)
+		for y in 16:
+			for x in 16:
+				var v := r.randf_range(0.82, 1.0)
+				img.set_pixel(x, y, Color(v, v, v))
+	elif tex_name == "walk":
+		img = Image.create(16, 16, false, Image.FORMAT_RGB8)
+		for y in 16:
+			for x in 16:
+				var v := r.randf_range(0.42, 0.52)
+				if x == 0 or y == 0:
+					v = 0.25
+				img.set_pixel(x, y, Color(v, v, v * 1.08))
+	else:   # "bld0".."bld3": wall with a 4 x 3 grid of windows
+		var idx := int(tex_name.substr(3))
+		var walls := [Color(0.34, 0.2, 0.2), Color(0.25, 0.27, 0.34), Color(0.16, 0.24, 0.32), Color(0.32, 0.28, 0.2)]
+		var wall: Color = walls[idx % 4]
+		img = Image.create(32, 32, false, Image.FORMAT_RGB8)
+		for y in 32:
+			for x in 32:
+				img.set_pixel(x, y, scaled(wall, 0.6 if y % 10 == 9 else r.randf_range(0.8, 1.05)))
+		for wy in 3:
+			for wxi in 4:
+				var on := r.randf() > 0.5
+				var wc := Color(0.07, 0.08, 0.14)
+				if on:
+					wc = Color(1.0, 0.85, 0.45) if r.randf() > 0.25 else Color(0.5, 0.85, 1.0)
+				for py in 5:
+					for px in 5:
+						img.set_pixel(wxi * 8 + 2 + px, wy * 10 + 2 + py, scaled(wc, 0.7) if (on and py > 2 and r.randf() > 0.6) else wc)
+	var t := ImageTexture.create_from_image(img)
+	_texs[tex_name] = t
+	return t

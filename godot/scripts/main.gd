@@ -9,11 +9,11 @@ extends Node3D
 ## Main page: the polished games plus utilities. Everything else lives under "Archive".
 const MAIN_GAMES := [
 	preload("res://scripts/games/lane_racer.gd"),
-	preload("res://scripts/games/beat_tunnel.gd"),
 	preload("res://scripts/games/funny_face.gd"),
 	preload("res://scripts/games/calibrate.gd"),
 ]
 const ARCHIVE_GAMES := [
+	preload("res://scripts/games/beat_tunnel.gd"),
 	preload("res://scripts/games/gaze_test.gd"),
 	preload("res://scripts/games/orb_pop.gd"),
 	preload("res://scripts/games/fire_ice.gd"),
@@ -283,7 +283,8 @@ func _build_menu() -> void:
 	status_panel.position = Vector3(0, 1.96, -2.2)
 	menu.add_child(status_panel)
 
-	# Two pages: main (new games + Funny Face + Calibrate + Archive) and archive.
+	# Two pages: main (Lane Racer, Funny Face, Calibrate, Archive) and archive
+	# (four slightly smaller cards per row, so six games + Back still fit).
 	# Cards stay within about ±20° so the eyes reach them without turning.
 	menu_main = Node3D.new()
 	menu.add_child(menu_main)
@@ -291,7 +292,7 @@ func _build_menu() -> void:
 	menu.add_child(menu_archive)
 	menu_archive.visible = false
 
-	var main_rows := [MAIN_GAMES.slice(0, 3), MAIN_GAMES.slice(3)]
+	var main_rows := [MAIN_GAMES.slice(0, 2), MAIN_GAMES.slice(2)]
 	for r in main_rows.size():
 		var row: Array = main_rows[r]
 		var n := row.size() + (1 if r == 1 else 0)   # second row also holds the Archive card
@@ -303,25 +304,25 @@ func _build_menu() -> void:
 			_add_card(menu_main, card, 1.0, start_game.bind(g))
 			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
 		if r == 1:
-			var arch := GazePanel.new(Vector2(0.64, 0.4), "Archive\n\nEarlier experiments:\nGaze Test, Orb Pop, Fire & Ice,\nStare Bloom, Eye Reader", 26)
+			var arch := GazePanel.new(Vector2(0.64, 0.4), "Archive\n\nEarlier experiments:\nBeat Tunnel, Gaze Test, Orb Pop,\nFire & Ice, Stare Bloom, Eye Reader", 26)
 			arch.position = Vector3((n - 1 - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
 			_add_card(menu_main, arch, 1.0, func(): _show_page("archive"))
 			arch.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
 
-	var arch_rows := [ARCHIVE_GAMES.slice(0, 3), ARCHIVE_GAMES.slice(3)]
+	var arch_rows := [ARCHIVE_GAMES.slice(0, 4), ARCHIVE_GAMES.slice(4)]
 	for r in arch_rows.size():
 		var row: Array = arch_rows[r]
 		var n := row.size() + (1 if r == 1 else 0)
 		for i in row.size():
 			var g: GDScript = row[i]
-			var card := GazePanel.new(Vector2(0.64, 0.4), "", 25)
-			card.position = Vector3((i - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
+			var card := GazePanel.new(Vector2(0.52, 0.4), "", 21)
+			card.position = Vector3((i - (n - 1) / 2.0) * 0.56, 1.6 - r * 0.46, -2.15)
 			card.set_meta("game", g)
 			_add_card(menu_archive, card, 1.0, start_game.bind(g))
 			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
 		if r == 1:
-			var back := GazePanel.new(Vector2(0.64, 0.4), "< Back", 40)
-			back.position = Vector3((n - 1 - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
+			var back := GazePanel.new(Vector2(0.52, 0.4), "< Back", 40)
+			back.position = Vector3((n - 1 - (n - 1) / 2.0) * 0.56, 1.6 - r * 0.46, -2.15)
 			_add_card(menu_archive, back, 0.8, func(): _show_page("main"))
 			back.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
 
@@ -504,8 +505,12 @@ func _clear_game() -> void:
 # ---------------------------------------------------------------- helpers for games
 
 ## Move the player's rig (XR origin, or the desktop camera) by an offset, e.g. to
-## follow a car sideways. Reset to zero when the game ends.
+## follow a car sideways or raise the viewpoint. Reset to zero when the game ends.
 func set_rig_offset(offset: Vector3) -> void:
+	# Keep this frame's head / gaze positions in step (menus are placed from them right after a reset).
+	var d := offset - xr_origin.position
+	gaze.head_origin += d
+	gaze.origin += d
 	xr_origin.position = offset
 	desktop_camera.position = Vector3(0, 1.6, 0) + offset
 
