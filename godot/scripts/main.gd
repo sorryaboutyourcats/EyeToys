@@ -13,6 +13,7 @@ const GAMES := [
 	preload("res://scripts/games/fire_ice.gd"),
 	preload("res://scripts/games/stare_bloom.gd"),
 	preload("res://scripts/games/eye_reader.gd"),
+	preload("res://scripts/games/funny_face.gd"),
 ]
 
 var gaze: Gaze
@@ -90,6 +91,7 @@ func _setup_xr() -> void:
 		c.tracker = hand
 		c.pose = &"aim"
 		c.button_pressed.connect(_on_controller_button.bind(hand))
+		c.button_released.connect(_on_controller_release.bind(hand))
 		var m := MeshInstance3D.new()
 		var box := BoxMesh.new()
 		box.size = Vector3(0.03, 0.03, 0.12)
@@ -143,6 +145,20 @@ func _forward_button(button: String, hand: String) -> bool:
 	return mode == "game" and game != null and game.has_method("on_button") and game.on_button(button, hand)
 
 
+func _on_controller_release(button: String, hand: String) -> void:
+	if mode == "game" and game != null and game.has_method("on_button_release"):
+		game.on_button_release(button, hand)
+
+
+## Aim ray of a hand as [origin, direction]. "mouse" (and any hand on desktop) = the mouse ray.
+func hand_ray(hand: String) -> Array:
+	if gaze.xr_active and controllers.has(hand):
+		var t: Transform3D = (controllers[hand] as Node3D).global_transform
+		return [t.origin, -t.basis.z.normalized()]
+	var mp := get_viewport().get_mouse_position()
+	return [desktop_camera.project_ray_origin(mp), desktop_camera.project_ray_normal(mp)]
+
+
 ## Where a hand is, for effects that start at the controller. Desktop: below the camera.
 func hand_position(hand: String) -> Vector3:
 	if gaze.xr_active and controllers.has(hand):
@@ -152,8 +168,14 @@ func hand_position(hand: String) -> Vector3:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		on_action()
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		# Desktop: in games that take input, the mouse acts as a controller trigger.
+		var wants := mode == "game" and game != null and game.has_method("on_button_release")
+		if event.pressed:
+			if not (wants and _forward_button("trigger_click", "mouse")):
+				on_action()
+		elif wants:
+			game.on_button_release("trigger_click", "mouse")
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ESCAPE: show_menu()
@@ -248,13 +270,13 @@ func _build_menu() -> void:
 	menu.add_child(status_panel)
 
 	# Game cards in two rows, kept within about ±20° so the eyes reach them without turning.
-	var rows := [GAMES.slice(0, 3), GAMES.slice(3)]
+	var rows := [GAMES.slice(0, 4), GAMES.slice(4)]
 	for r in rows.size():
 		var row: Array = rows[r]
 		for i in row.size():
 			var g: GDScript = row[i]
-			var card := GazePanel.new(Vector2(0.64, 0.4), "", 28)
-			card.position = Vector3((i - (row.size() - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
+			var card := GazePanel.new(Vector2(0.58, 0.38), "", 25)
+			card.position = Vector3((i - (row.size() - 1) / 2.0) * 0.62, 1.6 - r * 0.44, -2.15)
 			card.set_meta("game", g)
 			_add_card(menu, card, 1.0, start_game.bind(g))
 			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)

@@ -37,6 +37,7 @@ The in-game **Calibrate** adds a correction on top. If it makes things worse, tu
 | **Fire & Ice Panda** | A panda throws fireballs and snowballs. Look at a ball and pull the **left trigger** for fire (melts snowballs) or the **right trigger** for ice (puts out fireballs). Your eyes pick the target, not the controller. The wrong element makes the ball bigger and faster. Desktop: F / I. |
 | **Stare Bloom** | Passthrough. Stare at a spot and a psychedelic bloom grows out of it (drip, twirl, ripples, kaleidoscope, melt), getting bigger and trippier the longer you stare. Each new spot gets a different style and colour family. Your eyes also draw a fading rainbow trail: move them in a circle and you draw a circle. Grip to leave. |
 | **Eye Reader** | Tells you what it thinks your eyes just did, with mirror eyes that copy yours. Every event is also logged as an `[eyes]` line. Desktop: hold Space to "close your eyes". |
+| **Funny Face** | Meet Gus, a goofy face that mirrors you: his head turns, nods, tilts and leans like your reflection, his eyes follow your eye tracking, and his eyelids copy your blinks. Point a controller at his face, nose, ears or hair and hold the trigger to grab and stretch; let go and he boings back. He reacts to your eyes: staring contests (blink and you lose), eye rolls, closed eyes, winks. Desktop: mouse = gaze and grab, hold Space = close your eyes. |
 
 ### What the eyes can register
 From the gaze direction alone, which always works:
@@ -76,8 +77,9 @@ Splats are rendered by the MIT-licensed [gdgs](https://github.com/ReconWorldLab/
 - `scripts/calib_fit.gd`: calibration fitting (affine map in head-local degrees).
 - `scripts/eye_signals.gd`: turns eye samples into events (blink, stare, glance, roll, wink, squint, ...).
 - `scripts/osc_receiver.gd`: receives SteamVR's OSC messages (eyelid openness).
+- `scripts/games/funny_face.gd`: Gus. The head is a soft mesh with a spring per vertex; features ride on their nearest vertex.
 - `shaders/stare_bloom.gdshader`: the bloom effect.
-- `scripts/games/`: one script per game, each with `ID`, `TITLE`, `BLURB`, `start(ctx)` and `tick(delta)`; optional `stop()`, `on_button(name)`, and constants `PASSTHROUGH`, `ENDLESS`, `HIDE_CURSOR`.
+- `scripts/games/`: one script per game, each with `ID`, `TITLE`, `BLURB`, `start(ctx)` and `tick(delta)`; optional `stop()`, `on_button(name, hand)`, `on_button_release(name, hand)`, and constants `PASSTHROUGH`, `ENDLESS`, `HIDE_CURSOR`.
 - `tools/self_tests.gd`: unit tests for calibration, eye-event detection and OSC parsing (`godot --headless --xr-mode off --path . --script res://tools/self_tests.gd`).
 - `scripts/splat_backgrounds.gd`: runtime splat loading, caching and placement.
 - `openxr_action_map.tres`: Godot's default controller bindings **plus** an `eye_gaze_pose` binding. Regenerate it with `tools/make_action_map.gd`.
