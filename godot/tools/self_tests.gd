@@ -110,22 +110,74 @@ func _test_eye_signals() -> void:
 	check("roll" in kinds and "Eye roll (clockwise)" in texts, "circle -> eye roll clockwise %s" % [texts.filter(func(x): return x.begins_with("Eye roll"))])
 	k = _run(EyeSignals.new(), _still(10) + _still(30, Vector2(0, 25)))
 	check("edge" in k, "looking far up -> edge %s" % [k])
-	# Eyelids (OSC): wink, squint, wide, lid blink.
+	# Natural looking around (saccades between a few random spots) must not
+	# count as an eye roll.
+	var false_rolls := 0
+	for trial in 40:
+		var spots: Array = []
+		for j in 4:
+			spots.append(Vector2(randf_range(-18, 18), randf_range(-12, 12)))
+		var look: Array = []
+		for hop in 12:
+			var spot: Vector2 = spots[randi() % spots.size()]
+			look += _still(randi_range(12, 40), spot, 0.4)
+		for kk in _run(EyeSignals.new(), look):
+			if kk == "roll":
+				false_rolls += 1
+	check(false_rolls == 0, "random looking around -> no eye roll (%d false)" % false_rolls)
+	# Small jittery circles (tracker noise) must not count either.
+	var jitter: Array = []
+	for i in 400:
+		var a2 := TAU * i / 60.0
+		jitter.append([true, Vector2(cos(a2), sin(a2)) * 3.0, 0.0])
+	k = _run(EyeSignals.new(), jitter)
+	check(not ("roll" in k), "small 3-degree circles -> no eye roll %s" % [k])
+	# A slower, bigger roll still counts.
+	var slow: Array = []
+	var n2 := int(1.8 / DT)
+	for i in n2 + 1:
+		var a3 := TAU * i / n2 + PI / 2.0
+		slow.append([true, Vector2(cos(a3), sin(a3)) * 14.0, 0.0])
+	k = _run(EyeSignals.new(), slow)
+	check("roll" in k, "slow 14-degree circle -> eye roll %s" % [k])
+
+	# Eyelids (OSC openness: 1 open, 0 shut): wink, squint, wide, lid blink.
 	var lid_frames: Array = []
+	var open_ := Vector2(0.97, 0.96)
 	for i in 30:
-		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.75, 0.75)])
+		lid_frames.append([true, Vector2.ZERO, 0.0, open_])
 	for i in 30:
-		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.05, 0.8)])
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.05, 0.95)])
+	for i in 30:
+		lid_frames.append([true, Vector2.ZERO, 0.0, open_])
 	for i in 40:
-		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.4, 0.42)])
-	for i in 40:
-		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.97, 0.98)])
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.5, 0.52)])
+	for i in 30:
+		lid_frames.append([true, Vector2.ZERO, 0.0, open_])
 	for i in 12:
 		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.05, 0.05)])
 	for i in 20:
-		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.75, 0.75)])
+		lid_frames.append([true, Vector2.ZERO, 0.0, open_])
 	k = _run(EyeSignals.new(), lid_frames)
-	check("wink" in k and "squint" in k and "wide" in k and "blink" in k, "eyelids -> wink, squint, wide, blink %s" % [k])
+	check("wink" in k and "squint" in k and "blink" in k, "eyelids -> wink, squint, blink %s" % [k])
+	# Relaxed open eyes must NOT read as winks or squints (the SteamVR mix-up).
+	var relaxed: Array = []
+	for i in 300:
+		relaxed.append([true, Vector2.ZERO, 0.0, Vector2(randf_range(0.9, 1.0), randf_range(0.88, 1.0))])
+	k = _run(EyeSignals.new(), relaxed)
+	check(not ("wink" in k) and not ("squint" in k), "relaxed open eyelids -> no wink/squint %s" % [k])
+	# Explicit squint and widen signals.
+	var sig2 := EyeSignals.new()
+	var kinds2: Array = []
+	for i in 40:
+		for e in sig2.push(DT, true, Vector2.ZERO, 0.0, Vector3.FORWARD, open_, Vector2(0.7, 0.6), Vector2(0, 0)):
+			kinds2.append(e.kind)
+	for i in 10:
+		sig2.push(DT, true, Vector2.ZERO, 0.0, Vector3.FORWARD, open_, Vector2(0, 0), Vector2(0, 0))
+	for i in 40:
+		for e in sig2.push(DT, true, Vector2.ZERO, 0.0, Vector3.FORWARD, open_, Vector2(0, 0), Vector2(0.8, 0.8)):
+			kinds2.append(e.kind)
+	check("squint" in kinds2 and "wide" in kinds2, "LidTightener / UpperLidRaiser -> squint, wide %s" % [kinds2])
 
 
 # ---------------------------------------------------------------- OSC

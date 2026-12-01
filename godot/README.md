@@ -49,7 +49,9 @@ From the gaze direction alone, which always works:
 - **Looking far** up, down, left or right.
 - **Head moved, eyes stayed locked** on a point.
 
-With eyelid data, only if SteamVR sends it: **wink** (which eye), **squint** (how open), **eyes wide**, and eyelid-based blinks. SteamVR 2.18.2+ can send eyelid openness over OSC while streaming from the Frame. Turn on OSC output and the option to share face/eye tracking data with other apps in SteamVR's Steam Link settings. Eye Reader listens on ports 9000 and 9015 and logs every `[osc]` address it receives. This path comes from community docs and is unconfirmed by Valve.
+With eyelid data from SteamVR (confirmed working on SteamVR 2.19.5 with the Frame): **blinks and closed eyes per eye**, **wink** (which eye), and **squint**. SteamVR sends eye data to other apps on the PC over OSC while streaming:
+- With the default OSC port (9000) you get eyelid *closed* amounts per eye (`EyesClosedL/R`; `LeftEyeLid` carries the same numbers, where 0 = open), plus some VRChat-style values. Squinting then shows up as both eyes held partly closed.
+- With **SteamVR Settings → SteamLink → OSC Port = Custom**, Steam Link sends the full face-tracking set on port 9015. That set includes `LidTightenerL/R` (a direct squint signal) and `UpperLidRaiserL/R` (wide eyes), if the Frame fills them in. Eye Reader shows every live eyelid-related value in a panel on the right, so you can squint and see what moves.
 
 Not available: separate gaze for each eye (so no "cross-eyed" or focus depth), pupil size, and anything emotional.
 

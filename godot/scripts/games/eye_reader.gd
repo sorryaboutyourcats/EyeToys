@@ -23,6 +23,7 @@ var base_yaw: float
 var main_panel: GazePanel
 var history_panel: GazePanel
 var stats_panel: GazePanel
+var osc_panel: GazePanel
 var history: Array[String] = []
 var flash := 0.0
 var stats_timer := 0.0
@@ -45,6 +46,11 @@ func start(p_ctx) -> void:
 	main_panel = _panel(Vector2(1.3, 0.32), "I think you just…\n(try something)", 42, 4.0)
 	history_panel = _panel(Vector2(1.3, 0.36), "", 26, -7.0)
 	stats_panel = _panel(Vector2(1.3, 0.2), "", 22, -16.0)
+	# Live eyelid-related OSC values, to the right: squint and watch what moves.
+	osc_panel = GazePanel.new(Vector2(0.62, 0.62), "", 20)
+	add_child(osc_panel)
+	osc_panel.global_position = UI.place(center, base_yaw, 27.0, 2.0, 2.2)
+	osc_panel.look_at(center, Vector3.UP, true)
 	_build_mirror()
 	prev_head = gaze.head_dir
 	print("[eyes] Eye Reader started. source=%s" % gaze.source)
@@ -123,7 +129,7 @@ func tick(delta: float) -> void:
 	var ang := gaze.to_head_angles(gaze.raw_dir if gaze.source == "eyes" else gaze.dir)
 	var lids := osc.eyelids()
 
-	for e in signals.push(delta, valid, ang, head_speed, gaze.dir, lids):
+	for e in signals.push(delta, valid, ang, head_speed, gaze.dir, lids, osc.squint(), osc.widen()):
 		_show(e)
 
 	_update_mirror(ang, valid, lids)
@@ -169,9 +175,13 @@ func _update_stats(ang: Vector2, lids: Vector2) -> void:
 	lines.append("source: %s   eye samples: %d%%   confidence: %s" % [gaze.source, roundi(fresh_rate * 100.0), conf])
 	lines.append("eyes vs head: yaw %+.1f°  pitch %+.1f°   speed %d°/s   steady %.1fs" % [ang.x, ang.y, roundi(signals.speed), signals.staring_for])
 	if lids.x >= 0.0:
-		lines.append("eyelids (OSC): left %.2f  right %.2f" % [lids.x, lids.y])
+		var sq := osc.squint()
+		lines.append("eyelids open (OSC): left %.2f  right %.2f%s" % [lids.x, lids.y,
+			("   squint L %.2f R %.2f" % [sq.x, sq.y]) if sq.x >= 0.0 else "   (no LidTightener: try OSC Port = Custom)"])
 	elif osc.receiving():
 		lines.append("OSC data arriving (%d addresses) but no eyelid values. See log." % osc.seen.size())
 	else:
 		lines.append("no eyelid data: turn on OSC output in SteamVR's Steam Link settings (ports %s)" % [osc.ports_open])
 	stats_panel.set_text("\n".join(lines))
+	var dbg := osc.eye_debug_lines()
+	osc_panel.set_text("Live OSC eye values\n" + ("\n".join(dbg.slice(0, 16)) if dbg.size() > 0 else "(none yet)"))

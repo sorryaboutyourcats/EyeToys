@@ -1,11 +1,19 @@
 class_name OscReceiver
 extends Node
-## Listens for OSC (Open Sound Control) messages on this PC. SteamVR 2.18.2+
-## can send the Steam Frame's eyelid openness this way when streaming (enable
-## OSC output and "share face tracking data with other apps" in SteamVR's
-## Steam Link settings). Community docs list addresses like
-## /avatar/parameters/LeftEyeLid and RightEyeLid on port 9000; one guide uses
-## port 9015 for per-eye values. We listen on both and log every new address.
+## Listens for OSC (Open Sound Control) messages on this PC. SteamVR sends the
+## Steam Frame's eye data this way while streaming.
+##
+## What we've seen from SteamVR 2.19.5 (default OSC port 9000):
+##   /avatar/parameters/LeftEyeLid, RightEyeLid   closed amount (0 = open!), same
+##                                                 values as EyesClosedL/R below
+##   /sl/xrfb/facew/EyesClosedL, EyesClosedR       closed amount, 0..1
+##   /tracking/eye/EyesClosedAmount                closed amount, both eyes
+##   /avatar/parameters/*EyeLidExpandedSqueeze     0.8 when relaxed (VRCFT style)
+##   /avatar/parameters/*EyeSqueezeToggle, *EyeWidenToggle  ints
+##   /avatar/parameters/LeftEyeX/Y, /sl/eyeTrackedGazePoint, /tracking/eye/CenterVecFull
+## With SteamVR Settings > SteamLink > OSC Port = "Custom", Steam Link sends the
+## full Meta-style face set on port 9015, which includes LidTightenerL/R
+## (squint) and UpperLidRaiserL/R (wide eyes), if the headset provides them.
 
 const PORTS := [9000, 9015]
 const STALE_AFTER := 1.0
@@ -48,7 +56,7 @@ func _process(_delta: float) -> void:
 				var args: Array = msg[1]
 				if not seen.has(addr):
 					seen[addr] = 0
-					if seen.size() <= 60:
+					if seen.size() <= 200:
 						print("[osc] new address %s = %s (port %d)" % [addr, args, p.port])
 				seen[addr] += 1
 				if not args.is_empty():
@@ -59,31 +67,68 @@ func receiving() -> bool:
 	return Time.get_ticks_msec() - _last_packet_ms < STALE_AFTER * 1000.0
 
 
-## Eyelid openness as Vector2(left, right), or (-1, -1) if not available.
-## Matches any address containing "EyeLid"/"Openness" plus Left/Right; a
-## single unsided value is used for both eyes.
+## First value of the first address ending with any of `suffixes` (case-insensitive), or null.
+func value_ending(suffixes: Array) -> Variant:
+	for suffix in suffixes:
+		var sl: String = suffix.to_lower()
+		for addr in values:
+			if (addr as String).to_lower().ends_with(sl):
+				return values[addr]
+	return null
+
+
+func _pair(left: Array, right: Array) -> Vector2:
+	var l: Variant = value_ending(left)
+	var r: Variant = value_ending(right)
+	if l == null or r == null:
+		return Vector2(-1, -1)
+	return Vector2(float(l), float(r))
+
+
+## Eyelid OPENNESS per eye, Vector2(left, right): 1 = open, 0 = shut.
+## (-1, -1) when no eyelid data is arriving.
 func eyelids() -> Vector2:
 	if not receiving():
 		return Vector2(-1, -1)
-	var l := -1.0
-	var r := -1.0
-	var both := -1.0
-	for addr in values:
-		var a: String = addr.to_lower()
-		if not (a.contains("eyelid") or a.contains("openness") or a.contains("eyeopen")):
-			continue
-		var v := float(values[addr])
-		if a.contains("left"):
-			l = v
-		elif a.contains("right"):
-			r = v
-		else:
-			both = v
-	if l < 0.0 and r < 0.0 and both >= 0.0:
-		return Vector2(both, both)
-	if l < 0.0 or r < 0.0:
+	var closed := _pair(["facew/EyesClosedL"], ["facew/EyesClosedR"])
+	if closed.x < 0.0:
+		closed = _pair(["/LeftEyeLid"], ["/RightEyeLid"])   # same closed-amount values on SteamVR 2.19
+	if closed.x < 0.0:
+		var both: Variant = value_ending(["EyesClosedAmount"])
+		if both == null:
+			return Vector2(-1, -1)
+		closed = Vector2(float(both), float(both))
+	return Vector2(1.0 - clampf(closed.x, 0.0, 1.0), 1.0 - clampf(closed.y, 0.0, 1.0))
+
+
+## Squint strength per eye (0..1) from LidTightener (full face set on the
+## "Custom" OSC port), or (-1, -1) if not sent.
+func squint() -> Vector2:
+	if not receiving():
 		return Vector2(-1, -1)
-	return Vector2(l, r)
+	return _pair(["facew/LidTightenerL"], ["facew/LidTightenerR"])
+
+
+## Wide-eye strength per eye (0..1) from UpperLidRaiser, or (-1, -1).
+func widen() -> Vector2:
+	if not receiving():
+		return Vector2(-1, -1)
+	return _pair(["facew/UpperLidRaiserL"], ["facew/UpperLidRaiserR"])
+
+
+## Live values of eye-related addresses, for on-screen debugging.
+func eye_debug_lines() -> PackedStringArray:
+	var out := PackedStringArray()
+	var keys := values.keys()
+	keys.sort()
+	for addr in keys:
+		var a: String = addr
+		var low := a.to_lower()
+		if low.contains("lid") or low.contains("closed") or low.contains("squeeze") or low.contains("widen") or low.contains("brow") or low.contains("cheekraiser"):
+			var v: Variant = values[addr]
+			var shown := "%.2f" % float(v) if (v is float or v is int) else str(v)
+			out.append("%s %s" % [a.get_file(), shown])
+	return out
 
 
 # ---------------------------------------------------------------- parsing

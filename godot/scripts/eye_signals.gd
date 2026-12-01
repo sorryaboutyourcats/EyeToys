@@ -9,8 +9,10 @@ extends RefCounted
 ##   ang        - eye-in-head angles in degrees (x = yaw right+, y = pitch up+)
 ##   head_speed - head rotation speed in deg/s
 ##   world_dir  - gaze direction in the world
-##   lids       - eyelid openness (x = left eye, y = right eye; 0 shut, ~0.75
-##                relaxed, 1 wide) or Vector2(-1, -1) when unavailable
+##   lids       - eyelid openness (x = left eye, y = right eye; 1 open, 0 shut)
+##                or Vector2(-1, -1) when unavailable
+##   squint     - optional squint strength per eye (0..1, e.g. LidTightener)
+##   widen      - optional wide-eye strength per eye (0..1, e.g. UpperLidRaiser)
 ##
 ## What can be detected from gaze direction alone: blinks / eyes closed (as
 ## short / long gaps in tracking), stares (fixations), quick glances
@@ -27,16 +29,22 @@ const STARE_AFTER := 1.5        # seconds
 const BLINK_MIN := 0.05
 const BLINK_MAX := 0.45
 const DOUBLE_BLINK := 0.7
-const ROLL_WINDOW := 2.5
-const ROLL_SWEEP := 320.0       # degrees swept around the centre
-const ROLL_MIN_RADIUS := 4.0
+const ROLL_WINDOW := 2.2
+const ROLL_SWEEP := 300.0       # degrees swept around the centre, net
+const ROLL_MIN_RADIUS := 7.0    # an eye roll is a big movement
+const ROLL_MONOTONIC := 0.8     # net sweep / total turning: rejects back-and-forth looking
+const ROLL_SECTORS := 7         # of 8 directions visited
+const ROLL_ROUNDNESS := 0.5     # radius spread / mean radius
+const ROLL_COOLDOWN := 1.5
 const EDGE_YAW := 22.0
 const EDGE_UP := 18.0
 const EDGE_DOWN := -22.0
 const EDGE_HYST := 4.0
-const LID_CLOSED := 0.2
-const LID_SQUINT_MAX := 0.55
-const LID_WIDE := 0.92
+const LID_CLOSED := 0.3         # openness below this = shut
+const LID_SQUINT_MIN := 0.3     # partly closed (both eyes) = squint
+const LID_SQUINT_MAX := 0.72
+const SQUINT_ON := 0.35         # LidTightener strength
+const WIDE_ON := 0.35           # UpperLidRaiser strength
 
 var t := 0.0
 var speed := 0.0                # current eye speed, deg/s
@@ -63,6 +71,7 @@ var _pursuit_dir := Vector2.ZERO
 var _pursuit_reported := false
 
 var _roll_pts: Array = []       # [t, Vector2]
+var _last_roll := -10.0
 
 var _edge := ""
 
@@ -82,12 +91,12 @@ var _wide_time := 0.0
 var _wide_reported := false
 
 
-func push(dt: float, valid: bool, ang: Vector2, head_speed: float, world_dir: Vector3, lids := Vector2(-1, -1)) -> Array:
+func push(dt: float, valid: bool, ang: Vector2, head_speed: float, world_dir: Vector3, lids := Vector2(-1, -1), squint := Vector2(-1, -1), widen := Vector2(-1, -1)) -> Array:
 	t += dt
 	var out: Array = []
 	var lids_ok := lids.x >= 0.0 and lids.y >= 0.0
 	if lids_ok:
-		_update_lids(dt, lids, out)
+		_update_lids(dt, lids, squint, widen, out)
 
 	# ---- blinks and closed eyes, from gaps in tracking (when no eyelid data)
 	if not valid:
@@ -175,26 +184,14 @@ func push(dt: float, valid: bool, ang: Vector2, head_speed: float, world_dir: Ve
 	_roll_pts.append([t, ang])
 	while not _roll_pts.is_empty() and t - float(_roll_pts[0][0]) > ROLL_WINDOW:
 		_roll_pts.pop_front()
-	if _roll_pts.size() > 15:
-		var c := Vector2.ZERO
-		for p in _roll_pts:
-			c += p[1]
-		c /= _roll_pts.size()
-		var sweep := 0.0
-		var radius := 0.0
-		var prev_a: float = (_roll_pts[0][1] - c).angle()
-		for p in _roll_pts:
-			var rel: Vector2 = p[1] - c
-			radius += rel.length()
-			var a := rel.angle()
-			sweep += wrapf(a - prev_a, -PI, PI)
-			prev_a = a
-		radius /= _roll_pts.size()
-		if absf(rad_to_deg(sweep)) >= ROLL_SWEEP and radius >= ROLL_MIN_RADIUS:
-			# Angles are as the player sees them (right = +x, up = +y),
-			# so a negative sweep is clockwise from the player's view.
-			out.append(_ev("roll", "Eye roll (%s)" % ("clockwise" if sweep < 0.0 else "counter-clockwise")))
+	if _roll_pts.size() > 20 and t - _last_roll > ROLL_COOLDOWN:
+		var r := _roll_check()
+		if r != 0:
+			_last_roll = t
 			_roll_pts.clear()
+			# Angles are as the player sees them (right = +x, up = +y), so a
+			# negative sweep is clockwise from the player's view.
+			out.append(_ev("roll", "Eye roll (%s)" % ("clockwise" if r < 0 else "counter-clockwise")))
 
 	# ---- far edges, eyes only
 	var e := _edge_of(ang, 0.0)
@@ -224,7 +221,49 @@ func push(dt: float, valid: bool, ang: Vector2, head_speed: float, world_dir: Ve
 	return out
 
 
-func _update_lids(dt: float, lids: Vector2, out: Array) -> void:
+## Returns -1 (clockwise), +1 (counter-clockwise) or 0 (not a roll).
+func _roll_check() -> int:
+	var c := Vector2.ZERO
+	for p in _roll_pts:
+		c += p[1]
+	c /= _roll_pts.size()
+	var mean_r := 0.0
+	for p in _roll_pts:
+		mean_r += (p[1] - c).length()
+	mean_r /= _roll_pts.size()
+	if mean_r < ROLL_MIN_RADIUS:
+		return 0
+	var spread := 0.0
+	for p in _roll_pts:
+		spread += absf((p[1] - c).length() - mean_r)
+	spread /= _roll_pts.size()
+	if spread / mean_r > ROLL_ROUNDNESS:
+		return 0
+	var sweep := 0.0
+	var total := 0.0
+	var sectors := {}
+	var have_prev := false
+	var prev_a := 0.0
+	for p in _roll_pts:
+		var rel: Vector2 = p[1] - c
+		if rel.length() < 0.5 * mean_r:
+			continue   # points near the centre have meaningless angles
+		var a := rel.angle()
+		sectors[int(fposmod(a, TAU) / (TAU / 8.0)) % 8] = true
+		if have_prev:
+			var inc := wrapf(a - prev_a, -PI, PI)
+			sweep += inc
+			total += absf(inc)
+		prev_a = a
+		have_prev = true
+	if sectors.size() < ROLL_SECTORS or total <= 0.0:
+		return 0
+	if absf(rad_to_deg(sweep)) < ROLL_SWEEP or absf(sweep) < ROLL_MONOTONIC * total:
+		return 0
+	return -1 if sweep < 0.0 else 1
+
+
+func _update_lids(dt: float, lids: Vector2, squint: Vector2, widen: Vector2, out: Array) -> void:
 	var both_closed := lids.x < LID_CLOSED and lids.y < LID_CLOSED
 	if both_closed:
 		if _lid_closed_start < 0.0:
@@ -248,9 +287,9 @@ func _update_lids(dt: float, lids: Vector2, out: Array) -> void:
 
 	# Wink: one eye shut, the other clearly open.
 	var side := ""
-	if lids.x < 0.25 and lids.y > 0.5:
+	if lids.x < LID_CLOSED and lids.y > 0.7:
 		side = "left"
-	elif lids.y < 0.25 and lids.x > 0.5:
+	elif lids.y < LID_CLOSED and lids.x > 0.7:
 		side = "right"
 	if side != "" and side == _wink_side:
 		if t - _wink_start > 0.15 and not _wink_reported:
@@ -261,17 +300,28 @@ func _update_lids(dt: float, lids: Vector2, out: Array) -> void:
 		_wink_start = t
 		_wink_reported = false
 
+	# Squint: explicit lid-tightening data if we have it, otherwise both eyes
+	# held partly closed.
 	var avg := (lids.x + lids.y) * 0.5
-	if not both_closed and lids.x > LID_CLOSED and lids.y > LID_CLOSED and avg < LID_SQUINT_MAX:
+	var squinting := false
+	var how := ""
+	if squint.x >= 0.0:
+		var sq := maxf(squint.x, squint.y)
+		squinting = sq > SQUINT_ON
+		how = "lid tightener %.2f" % sq
+	if not squinting and not both_closed and minf(lids.x, lids.y) > LID_SQUINT_MIN and avg < LID_SQUINT_MAX:
+		squinting = true
+		how = "eyelids %d%% open" % roundi(avg * 100.0)
+	if squinting:
 		_squint_time += dt
 	else:
 		_squint_time = 0.0
 		_squint_reported = false
 	if _squint_time > 0.3 and not _squint_reported:
 		_squint_reported = true
-		out.append(_ev("squint", "Squint (eyelids %d%% open)" % roundi(avg * 100.0)))
+		out.append(_ev("squint", "Squint (%s)" % how))
 
-	if lids.x > LID_WIDE and lids.y > LID_WIDE:
+	if widen.x >= 0.0 and maxf(widen.x, widen.y) > WIDE_ON:
 		_wide_time += dt
 	else:
 		_wide_time = 0.0

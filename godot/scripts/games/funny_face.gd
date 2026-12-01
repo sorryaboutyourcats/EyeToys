@@ -468,7 +468,10 @@ func _mirror(delta: float) -> void:
 		var closure := 0.0
 		if lids.x >= 0.0:
 			var open: float = lids.x if eyes[k].side < 0.0 else lids.y
-			closure = clampf(1.0 - open / 0.75, 0.0, 1.0)
+			closure = clampf(1.0 - open, 0.0, 1.0)
+			var sq := osc.squint()
+			if sq.x >= 0.0:
+				closure = maxf(closure, 0.55 * (sq.x if eyes[k].side < 0.0 else sq.y))
 		elif gaze.source == "mouse":
 			closure = 1.0 if Input.is_key_pressed(KEY_SPACE) else 0.0
 		elif gaze.source == "eyes":
@@ -480,7 +483,13 @@ func _mirror(delta: float) -> void:
 	# Brows ride up when looking up or opening wide, down when squinting.
 	brow_lift = clampf(ang.y / 25.0, -0.5, 1.0) * 0.02
 	if lids.x >= 0.0:
-		brow_lift += clampf(((lids.x + lids.y) * 0.5 - 0.75) * 0.12, -0.02, 0.03)
+		# Partly closed eyes (squint) pull the brows down; wide eyes push them up.
+		var open_avg := (lids.x + lids.y) * 0.5
+		if open_avg > 0.3:
+			brow_lift -= clampf((0.9 - open_avg) * 0.06, 0.0, 0.025)
+		var wd := osc.widen()
+		if wd.x >= 0.0:
+			brow_lift += maxf(wd.x, wd.y) * 0.03
 
 	# Mouth: opens when you move your head fast, grins otherwise.
 	head_speed = rad_to_deg(gaze.head_dir.angle_to(prev_head_dir)) / maxf(delta, 1e-4)
@@ -552,7 +561,7 @@ func tick(delta: float) -> void:
 
 	var valid := gaze.eye_fresh if gaze.source == "eyes" else (gaze.source == "mouse" and not Input.is_key_pressed(KEY_SPACE))
 	var ang := gaze.to_head_angles(gaze.raw_dir if gaze.source == "eyes" else gaze.dir)
-	for e in signals.push(delta, valid, ang, head_speed, gaze.dir, osc.eyelids()):
+	for e in signals.push(delta, valid, ang, head_speed, gaze.dir, osc.eyelids(), osc.squint(), osc.widen()):
 		_react(e)
 
 	if bubble.visible:
