@@ -13,6 +13,8 @@ func check(cond: bool, msg: String) -> void:
 
 func _init() -> void:
 	_test_calibration()
+	_test_eye_signals()
+	_test_osc()
 	print("failures: ", failures)
 	quit(failures)
 
@@ -44,3 +46,118 @@ func _test_calibration() -> void:
 	var back := g.to_head_angles(g.from_head_angles(a))
 	check(back.distance_to(a) < 0.01, "head-angle conversion round-trips")
 	g.free()
+
+
+# ---------------------------------------------------------------- eye signals
+
+const DT := 1.0 / 90.0
+
+
+func _run(sig: EyeSignals, frames: Array) -> Array:
+	# frames: [[valid, ang, head_speed, lids], ...]
+	var kinds: Array = []
+	for f in frames:
+		var lids: Vector2 = f[3] if f.size() > 3 else Vector2(-1, -1)
+		for e in sig.push(DT, f[0], f[1], f[2], Vector3.FORWARD, lids):
+			kinds.append(e.kind)
+	return kinds
+
+
+func _still(n: int, at := Vector2.ZERO, noise := 0.15) -> Array:
+	var out: Array = []
+	for i in n:
+		out.append([true, at + Vector2(randf_range(-noise, noise), randf_range(-noise, noise)), 0.0])
+	return out
+
+
+func _gap(seconds: float) -> Array:
+	var out: Array = []
+	for i in int(seconds / DT):
+		out.append([false, Vector2.ZERO, 0.0])
+	return out
+
+
+func _test_eye_signals() -> void:
+	seed(11)
+	var k := _run(EyeSignals.new(), _still(20) + _gap(0.15) + _still(20))
+	check("blink" in k, "short tracking gap -> blink %s" % [k])
+	k = _run(EyeSignals.new(), _still(20) + _gap(0.15) + _still(15) + _gap(0.15) + _still(20))
+	check("double_blink" in k, "two quick gaps -> double blink %s" % [k])
+	k = _run(EyeSignals.new(), _still(20) + _gap(1.2) + _still(20))
+	check("closed" in k and "opened" in k, "long gap -> closed then opened %s" % [k])
+	k = _run(EyeSignals.new(), _still(200))
+	check("stare" in k, "2 s steady -> stare %s" % [k])
+	# Saccade: 15 degrees right in ~4 frames.
+	var sacc := _still(20)
+	for i in 4:
+		sacc.append([true, Vector2(15.0 * (i + 1) / 4.0, 0), 0.0])
+	sacc += _still(20, Vector2(15, 0))
+	k = _run(EyeSignals.new(), sacc)
+	check("saccade" in k, "fast 15 deg jump -> quick glance %s" % [k])
+	# Eye roll: a circle of radius 10 deg in 1.2 s, clockwise from the player's view.
+	var roll := _still(10, Vector2(10, 0))
+	var n := int(1.2 / DT)
+	for i in n + 1:
+		var a := -TAU * i / n
+		roll.append([true, Vector2(cos(a), sin(a)) * 10.0, 0.0])
+	var sig := EyeSignals.new()
+	var kinds: Array = []
+	var texts: Array = []
+	for f in roll:
+		for e in sig.push(DT, f[0], f[1], f[2], Vector3.FORWARD):
+			kinds.append(e.kind)
+			texts.append(e.text)
+	check("roll" in kinds and "Eye roll (clockwise)" in texts, "circle -> eye roll clockwise %s" % [texts.filter(func(x): return x.begins_with("Eye roll"))])
+	k = _run(EyeSignals.new(), _still(10) + _still(30, Vector2(0, 25)))
+	check("edge" in k, "looking far up -> edge %s" % [k])
+	# Eyelids (OSC): wink, squint, wide, lid blink.
+	var lid_frames: Array = []
+	for i in 30:
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.75, 0.75)])
+	for i in 30:
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.05, 0.8)])
+	for i in 40:
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.4, 0.42)])
+	for i in 40:
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.97, 0.98)])
+	for i in 12:
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.05, 0.05)])
+	for i in 20:
+		lid_frames.append([true, Vector2.ZERO, 0.0, Vector2(0.75, 0.75)])
+	k = _run(EyeSignals.new(), lid_frames)
+	check("wink" in k and "squint" in k and "wide" in k and "blink" in k, "eyelids -> wink, squint, wide, blink %s" % [k])
+
+
+# ---------------------------------------------------------------- OSC
+
+func _osc_str(s: String) -> PackedByteArray:
+	var b := s.to_ascii_buffer()
+	b.append(0)
+	while b.size() % 4 != 0:
+		b.append(0)
+	return b
+
+
+func _osc_float_msg(addr: String, v: float) -> PackedByteArray:
+	var b := _osc_str(addr) + _osc_str(",f")
+	var f := PackedByteArray()
+	f.resize(4)
+	f.encode_float(0, v)
+	f.reverse()
+	return b + f
+
+
+func _test_osc() -> void:
+	var m := OscReceiver.parse(_osc_float_msg("/avatar/parameters/LeftEyeLid", 0.75))
+	check(m.size() == 1 and m[0][0] == "/avatar/parameters/LeftEyeLid" and absf(m[0][1][0] - 0.75) < 1e-6, "OSC float message parses %s" % [m])
+	var a := _osc_float_msg("/avatar/parameters/LeftEyeLid", 0.2)
+	var b := _osc_float_msg("/avatar/parameters/RightEyeLid", 0.9)
+	var bundle := _osc_str("#bundle") + PackedByteArray([0, 0, 0, 0, 0, 0, 0, 1])
+	for msg in [a, b]:
+		var size := PackedByteArray()
+		size.resize(4)
+		size.encode_s32(0, msg.size())
+		size.reverse()
+		bundle += size + msg
+	var bm := OscReceiver.parse(bundle)
+	check(bm.size() == 2 and bm[1][0] == "/avatar/parameters/RightEyeLid" and absf(bm[1][1][0] - 0.9) < 1e-6, "OSC bundle parses %s" % [bm])

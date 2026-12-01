@@ -36,6 +36,21 @@ The in-game **Calibrate** adds a correction on top. If it makes things worse, tu
 | **Orb Pop** | Look at orbs to pop them. 45 s, combos. |
 | **Fire & Ice Panda** | A panda throws fireballs and snowballs. Look at a ball and pull the **left trigger** for fire (melts snowballs) or the **right trigger** for ice (puts out fireballs). Your eyes pick the target, not the controller. The wrong element makes the ball bigger and faster. Desktop: F / I. |
 | **Stare Bloom** | Passthrough. Stare at a spot and a psychedelic bloom grows out of it (drip, twirl, ripples, kaleidoscope, melt), getting bigger and trippier the longer you stare. Each new spot gets a different style and colour family. Your eyes also draw a fading rainbow trail: move them in a circle and you draw a circle. Grip to leave. |
+| **Eye Reader** | Tells you what it thinks your eyes just did, with mirror eyes that copy yours. Every event is also logged as an `[eyes]` line. Desktop: hold Space to "close your eyes". |
+
+### What the eyes can register
+From the gaze direction alone, which always works:
+- **Blink**, **double blink**, **eyes closed / opened.** These are inferred from short and long gaps in eye tracking, because the gaze data has no eyelids.
+- **Stare** (holding steady about 1.5 s).
+- **Quick glance** (saccade), with direction and size.
+- **Smooth following** (pursuit). This only happens when your eyes follow something that's actually moving. People can't move their eyes smoothly across empty space.
+- **Eye roll**, with direction.
+- **Looking far** up, down, left or right.
+- **Head moved, eyes stayed locked** on a point.
+
+With eyelid data, only if SteamVR sends it: **wink** (which eye), **squint** (how open), **eyes wide**, and eyelid-based blinks. SteamVR 2.18.2+ can send eyelid openness over OSC while streaming from the Frame. Turn on OSC output and the option to share face/eye tracking data with other apps in SteamVR's Steam Link settings. Eye Reader listens on ports 9000 and 9015 and logs every `[osc]` address it receives. This path comes from community docs and is unconfirmed by Valve.
+
+Not available: separate gaze for each eye (so no "cross-eyed" or focus depth), pupil size, and anything emotional.
 
 ### Stare Bloom passthrough
 This uses the headset camera feed when the runtime offers it (OpenXR "alpha blend" mode). Over PC streaming that may not be available. In that case the game says so and the blooms appear over the virtual room instead, and the log shows `[passthrough] supported blend modes: ...`. Note the Frame's passthrough is monochrome, so the colour comes from the blooms.
@@ -48,7 +63,7 @@ Godot's **Output** panel (bottom of the editor) shows lines starting with `[xr]`
 - `[gaze] eye tracker present: ...`
 - `[gaze] last 5s: eye data N/M frames, eye-vs-head angle ...`
 - `[gazetest] ... gaze reads yaw +x pitch +y` (which way the error leans) and `[calib] ...` lines
-- `[passthrough] ...`
+- `[passthrough] ...`, `[eyes] ...` (Eye Reader events) and `[osc] ...` (eyelid data)
 
 ## Gaussian splat backgrounds
 Drop `.ply` / `.compressed.ply` / `.sog` / `.splat` files into `godot/splats/` (see `splats/README.md`), then look at the **Background** card to cycle through them. Files from https://superspl.at/ work when their creator allows downloads. Keep VR scenes under about 1–1.5M splats.
@@ -59,9 +74,11 @@ Splats are rendered by the MIT-licensed [gdgs](https://github.com/ReconWorldLab/
 - `scripts/main.gd`: XR setup and desktop fallback, menu, game manager, HUD, passthrough switching, `--autotest` self-test, `--start=<game id>` shortcut.
 - `scripts/gaze.gd`: gaze provider (eyes / head / mouse), calibration, smoothing, `is_looking_at`.
 - `scripts/calib_fit.gd`: calibration fitting (affine map in head-local degrees).
+- `scripts/eye_signals.gd`: turns eye samples into events (blink, stare, glance, roll, wink, squint, ...).
+- `scripts/osc_receiver.gd`: receives SteamVR's OSC messages (eyelid openness).
 - `shaders/stare_bloom.gdshader`: the bloom effect.
 - `scripts/games/`: one script per game, each with `ID`, `TITLE`, `BLURB`, `start(ctx)` and `tick(delta)`; optional `stop()`, `on_button(name)`, and constants `PASSTHROUGH`, `ENDLESS`, `HIDE_CURSOR`.
-- `tools/self_tests.gd`: unit tests for calibration (`godot --headless --xr-mode off --path . --script res://tools/self_tests.gd`).
+- `tools/self_tests.gd`: unit tests for calibration, eye-event detection and OSC parsing (`godot --headless --xr-mode off --path . --script res://tools/self_tests.gd`).
 - `scripts/splat_backgrounds.gd`: runtime splat loading, caching and placement.
 - `openxr_action_map.tres`: Godot's default controller bindings **plus** an `eye_gaze_pose` binding. Regenerate it with `tools/make_action_map.gd`.
 

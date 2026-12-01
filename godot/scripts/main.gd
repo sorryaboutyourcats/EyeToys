@@ -12,6 +12,7 @@ const GAMES := [
 	preload("res://scripts/games/orb_pop.gd"),
 	preload("res://scripts/games/fire_ice.gd"),
 	preload("res://scripts/games/stare_bloom.gd"),
+	preload("res://scripts/games/eye_reader.gd"),
 ]
 
 var gaze: Gaze
@@ -353,7 +354,7 @@ func start_game(g: GDScript) -> void:
 	sfx.play("start")
 	mode = "game"
 	menu.visible = false
-	hud.visible = true
+	hud.visible = false  # shown once the game sets HUD text
 	hud.global_position = gaze.head_origin + Vector3(0, -0.66, -1.4)
 	current_game = g
 	var consts := g.get_script_constant_map()
@@ -367,6 +368,8 @@ func start_game(g: GDScript) -> void:
 
 func set_hud(text: String) -> void:
 	hud.set_text(text)
+	if mode == "game":
+		hud.visible = true
 
 
 func finish_game(score: int, detail: String) -> void:

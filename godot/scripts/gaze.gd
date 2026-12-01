@@ -32,6 +32,16 @@ var force_head := false
 ## Latest uncalibrated, unsmoothed eye direction (world). Used by calibration.
 var raw_dir := Vector3.FORWARD
 var raw_valid := false
+## True only on frames with a NEW eye sample (not a held/frozen value).
+var eye_fresh := false
+## Seconds since the last fresh eye sample. Short gaps are usually blinks.
+var eye_gap := 0.0
+## XRPose.TrackingConfidence of the last eye pose (0 none, 1 low, 2 high).
+var eye_confidence := 0
+## During gaps shorter than this, keep the last eye direction instead of
+## dropping to head gaze (so a blink doesn't make games jump).
+const EYE_HOLD := 0.5
+var _last_raw := Vector3.ZERO
 
 ## Calibration: yaw' = c[0]*yaw + c[1]*pitch + c[2]; pitch' = c[3]*yaw + c[4]*pitch + c[5] (degrees).
 var calib := PackedFloat32Array()
@@ -60,6 +70,7 @@ func _ready() -> void:
 
 func update(delta: float) -> void:
 	raw_valid = false
+	eye_fresh = false
 	if xr_active:
 		var ht := xr_camera.global_transform
 		head_origin = ht.origin
@@ -67,6 +78,21 @@ func update(delta: float) -> void:
 		head_dir = -head_basis.z
 		var eye: Variant = null if force_head else _read_eye()
 		if eye != null:
+			var r: Vector3 = -(eye as Transform3D).basis.z.normalized()
+			# A runtime may repeat the last value while the eyes are closed.
+			if r.is_equal_approx(_last_raw):
+				eye = null
+			_last_raw = r
+		if eye == null:
+			eye_gap += delta
+		if eye == null and source == "eyes" and eye_gap < EYE_HOLD:
+			# Brief gap (blink): hold the last eye direction.
+			origin = head_origin
+			_stats(delta)
+			return
+		if eye != null:
+			eye_fresh = true
+			eye_gap = 0.0
 			var raw: Vector3 = -(eye as Transform3D).basis.z.normalized()
 			_check_flip(raw)
 			if _flip:
@@ -168,7 +194,9 @@ func _read_eye() -> Variant:
 		print("[gaze] eye tracker present: ", tracker.name, " profile=", tracker.profile)
 	var pose := tracker.get_pose(EYE_POSE)
 	if pose == null or not pose.has_tracking_data:
+		eye_confidence = 0
 		return null
+	eye_confidence = pose.tracking_confidence
 	return xr_origin.global_transform * pose.get_adjusted_transform()
 
 
