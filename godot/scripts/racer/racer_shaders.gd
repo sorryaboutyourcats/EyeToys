@@ -1,6 +1,6 @@
 class_name RacerShaders
 extends RefCounted
-## Shader sources for Lane Racer's three looks (cel / ps1 / rain).
+## Shader sources for Lane Racer's looks (cel / ps1 / rain, ink for level 2, meadow for level 3).
 ## All of them compile in both Forward+ and Compatibility.
 ##
 ## Conventions shared with RacerCity:
@@ -488,5 +488,329 @@ void fragment() {
 		col = mix(vec3(0.07), col, smoothstep(0.22, 0.55, up));
 	}
 	ALBEDO = mist(paper_at(wp, dist) * col, dist, 0.85);
+}
+"""
+
+
+# ------------------------------------------------------------------ MEADOW (level 3)
+# Everything is unshaded and fades to the horizon colour (`fog_col`); no post pass.
+# Mowing: `cuts` holds mowed stretches as (lane, from s, to s, flag); the beds
+# paint them as swaths and the catnip clumps inside them collapse.
+
+## Level 3 (meadow): flat-shaded fur / paint for the cats and every prop. Unshaded, lit by one
+## fixed direction, coat patterns by `mode`, fog to the horizon colour.
+const FUR := """
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+uniform int mode = 0;            // 0 solid, 1 rainbow facets, 2 clouds, 3 camo, 4 glitch, 5 tuxedo, 6 stripes, 7 two-tone facets
+uniform vec3 a : source_color = vec3(0.8);
+uniform vec3 b : source_color = vec3(1.0);
+uniform vec3 c : source_color = vec3(0.1);
+uniform float pscale = 1.0;
+uniform float bib = 0.0;
+uniform float emit = 0.0;
+uniform vec3 tint = vec3(1.0);
+uniform vec3 light_dir = vec3(-0.45, 0.8, 0.5);
+uniform float amb = 0.6;
+uniform float sun = 0.6;
+uniform vec3 fog_col : source_color = vec3(0.72, 0.86, 1.0);
+uniform vec2 fog_range = vec2(250.0, 1700.0);
+varying vec3 lp;
+varying vec3 wn;
+varying vec3 wp;
+varying flat vec4 fc;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 hsv(float h) { return clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }
+void vertex() {
+	lp = VERTEX;
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = MODEL_NORMAL_MATRIX * NORMAL;
+	fc = COLOR;
+}
+void fragment() {
+	vec3 col = a;
+	float r = fc.r;
+	vec2 q = lp.xy * pscale + lp.z * pscale * vec2(0.7, 0.45);
+	if (mode == 0) {
+		col = a * (0.96 + 0.08 * r);
+	} else if (mode == 1) {
+		// warm "rainbow": mostly red / orange / yellow / lime, a few cyan and pink facets
+		float hue = fract(0.97 + 0.36 * r);
+		if (fc.g > 0.86) hue = fc.b > 0.5 ? 0.5 : 0.88;
+		col = mix(hsv(hue), vec3(1.0), 0.06);
+	} else if (mode == 2) {
+		float n = 0.6 * vn(q * 4.0) + 0.4 * vn(q * 9.0 + 3.0);
+		col = mix(a, b, smoothstep(0.38, 0.62, n));
+		col = mix(col, c, smoothstep(0.75, 0.85, n) * 0.6);
+	} else if (mode == 3) {
+		float n = 0.55 * vn(q * 5.0 + 7.0) + 0.45 * r;
+		col = n < 0.36 ? a : (n < 0.6 ? b : c);
+	} else if (mode == 4) {
+		vec3 g = floor(lp * vec3(7.0, 20.0, 7.0) * pscale);
+		float h = hash(g.xy + g.z * 7.3);
+		float row = hash(vec2(g.y, 3.0));
+		col = h < 0.5 ? a : (h < 0.76 ? b : (h < 0.92 ? c : vec3(1.0)));
+		if (row > 0.82) col = mix(col, vec3(1.0, 0.55, 0.1), 0.7);
+	} else if (mode == 5) {
+		col = a * (0.96 + 0.08 * r);
+		if (bib > 0.5 && lp.z < -0.1 && abs(lp.x) < 0.3) col = b;
+	} else if (mode == 6) {
+		col = mix(a, b, step(0.5, fract(lp.y * 5.0 * pscale + sin(lp.x * 6.0) * 0.2)));
+	} else if (mode == 8) {
+		// calm coat: base colour, a few broad darker bands on the back, white chest
+		col = a * (0.96 + 0.08 * r);
+		if (lp.z > 0.02) col = mix(col, c, step(0.62, fract(lp.y * 1.6 * pscale + 0.2)) * 0.55);
+		if (bib > 0.5 && lp.z < -0.1 && abs(lp.x) < 0.32) col = b;
+	} else if (mode == 9) {
+		// calico: big patches of three flat colours
+		float n = vn(q * 1.7 + 3.0);
+		col = n < 0.4 ? a : (n < 0.62 ? b : c);
+	} else {
+		col = mix(a, b, r);
+	}
+	vec3 n = normalize(wn);
+	vec3 V = normalize(CAMERA_POSITION_WORLD - wp);
+	if (dot(n, V) < 0.0) n = -n;
+	float d = max(dot(n, normalize(light_dir)), 0.0);
+	col = col * (amb + sun * d) * tint + col * emit;
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	ALBEDO = mix(col, fog_col, smoothstep(fog_range.x, fog_range.y, dist));
+}
+"""
+
+## Peach late-afternoon sky with a few big soft clouds.
+const MEADOW_SKY := """
+shader_type sky;
+uniform vec3 top : source_color = vec3(0.04, 0.4, 0.95);
+uniform vec3 hor : source_color = vec3(0.45, 0.78, 1.0);
+uniform vec3 c_lit : source_color = vec3(1.0);
+uniform vec3 c_shade : source_color = vec3(0.8, 0.86, 0.95);
+uniform float scale = 0.55;
+uniform float cover = 0.63;
+uniform float soft = 0.12;
+uniform vec2 seed = vec2(0.0);
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float a = 0.5;
+	float s = 0.0;
+	for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.07 + vec2(17.0, 9.0); a *= 0.5; }
+	return s;
+}
+float wor(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	float d = 1.0;
+	for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+		vec2 g = vec2(float(x), float(y));
+		vec2 o = vec2(hash(i + g), hash(i + g + 17.3));
+		d = min(d, length(g + o - f));
+	}
+	return 1.0 - clamp(d, 0.0, 1.0);
+}
+float cloud(vec2 uv) {
+	float mask = fbm(uv * 0.5 + 4.0);
+	float w = wor(uv * 1.1) * 0.62 + wor(uv * 2.3 + 5.0) * 0.26 + vn(uv * 5.0) * 0.12;
+	return mask * 0.62 + w * 0.5;
+}
+void sky() {
+	vec3 d = normalize(EYEDIR);
+	float y = max(d.y, 0.0);
+	vec3 col = mix(hor, top, pow(y, 0.6));
+	vec2 uv = vec2(atan(d.x, -d.z) * 2.6, asin(clamp(d.y, -1.0, 1.0)) * 4.2 + 0.3) * scale + seed;
+	float n = cloud(uv);
+	float dens = smoothstep(cover, cover + soft, n);
+	float n2 = cloud(uv + vec2(-0.05, 0.12));
+	float lit = clamp(0.6 + (n - n2) * 3.0, 0.0, 1.0);
+	vec3 cc = mix(c_shade, c_lit, lit);
+	col = mix(col, cc, dens * smoothstep(0.0, 0.06, d.y) * 0.95);
+	col = mix(hor, col, smoothstep(-0.02, 0.08, d.y));
+	COLOR = col;
+}
+"""
+
+## The meadow floor. UV = (lane-space x, s) so the grain follows the track.
+const MEADOW_GROUND := """
+shader_type spatial;
+render_mode unshaded;
+uniform vec3 c1 : source_color = vec3(0.33, 0.4, 0.2);
+uniform vec3 c2 : source_color = vec3(0.37, 0.44, 0.22);
+uniform vec3 fog_col : source_color = vec3(1.0, 0.85, 0.66);
+uniform vec2 fog_range = vec2(90.0, 650.0);
+varying vec3 wp;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	float n = mix(hash(floor(UV * 2.0)), 0.5, smoothstep(25.0, 70.0, dist));      // no sparkle far away
+	float big = vn(UV * 0.13) * 0.6 + vn(UV * 0.5) * 0.4;
+	vec3 col = mix(c1, c2, clamp(mix(0.5, n * 0.5 + big * 0.6, 0.6), 0.0, 1.0));
+	ALBEDO = mix(col, fog_col, smoothstep(fog_range.x, fog_range.y, dist));
+}
+"""
+
+## A lane's catnip bed. UV = (offset from the lane centre, s), UV2 = (lane, field 0 / 1).
+## Far away, where the clumps have sunk into it, the bed is all you see of the catnip.
+const MEADOW_BED := """
+shader_type spatial;
+render_mode unshaded;
+uniform vec4 cuts[48];
+uniform int n_cuts = 0;
+uniform float swath_hw = 0.84;
+uniform vec3 bed_a : source_color = vec3(0.2, 0.26, 0.15);
+uniform vec3 bed_b : source_color = vec3(0.19, 0.25, 0.17);
+uniform vec3 sw1 : source_color = vec3(0.6, 0.46, 0.32);
+uniform vec3 sw2 : source_color = vec3(0.66, 0.51, 0.35);
+uniform vec3 cue : source_color = vec3(0.3, 1.0, 0.45);
+uniform vec2 gap = vec2(-1.0, -1.0);          // no bed between these distances (the river)
+uniform vec3 fog_col : source_color = vec3(1.0, 0.85, 0.66);
+uniform vec2 fog_range = vec2(90.0, 650.0);
+varying vec3 wp;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float s = UV.y;
+	if (s > gap.x && s < gap.y) discard;
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	float n = mix(hash(floor(UV * 2.0)), 0.5, smoothstep(25.0, 70.0, dist));
+	vec3 col = mix(bed_a, bed_b, UV2.y) * (0.96 + 0.1 * n);
+	float edge = 1.0 - smoothstep(swath_hw - 0.06, swath_hw + 0.02, abs(UV.x));
+	if (edge > 0.0) {
+		for (int i = 0; i < n_cuts; i++) {
+			vec4 c = cuts[i];
+			if (abs(c.x - UV2.x) < 0.5 && s > c.y && s < c.z) {
+				vec3 sw = mix(sw1, sw2, clamp(n * 0.5 + vn(UV * 0.5) * 0.6, 0.0, 1.0));
+				// behind a sleepy (honkable) cat the swath is tinted green
+				if (c.w > 0.5) sw = mix(sw, cue, 0.42 * smoothstep(c.z - 24.0, c.z - 16.0, s));
+				col = mix(col, sw, edge);
+				break;
+			}
+		}
+	}
+	ALBEDO = mix(col, fog_col, smoothstep(fog_range.x, fog_range.y, dist));
+}
+"""
+
+## Catnip: MultiMeshes of clumps (a few chunky blades each), one per lane per
+## stretch, all sharing a few prebuilt layouts. Instance colour = brightness
+## only; the patch colour is `nip`. Shaded by height; no textures.
+## INSTANCE_CUSTOM = (local z, offset from the lane centre, 1 = flowering, 0);
+## the clump's track distance is base_s - local z. Mesh UV = (1 on the clump's
+## tallest blade, height 0..1). A clump collapses when it lies in a mowed
+## stretch (`cuts`, this lane's only) or in `hole`, and all of them sink into
+## the bed between fade.x and fade.y metres away.
+const MEADOW_CATNIP := """
+shader_type spatial;
+render_mode unshaded;
+uniform vec4 cuts[48];
+uniform int n_cuts = 0;
+uniform float lane = 0.0;
+uniform float base_s = 0.0;
+uniform vec2 hole = vec2(-1.0, -1.0);
+uniform vec2 zoom = vec2(-1.0, -1.0);          // a zoomies patch: blossoming nip
+uniform vec3 zoom_col : source_color = vec3(0.9, 0.86, 0.6);
+uniform float swath_hw = 0.84;
+uniform vec2 fade = vec2(40.0, 60.0);
+uniform vec3 nip : source_color = vec3(0.36, 0.56, 0.36);
+uniform vec3 flower : source_color = vec3(0.56, 0.68, 0.42);
+uniform vec3 rim : source_color = vec3(0.2, 0.13, 0.0);
+uniform vec3 fog_col : source_color = vec3(1.0, 0.85, 0.66);
+uniform vec2 fog_range = vec2(90.0, 650.0);
+varying vec3 wp;
+varying vec3 wn;
+varying float h;
+varying vec3 ic;
+void vertex() {
+	vec3 o = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float s = base_s - INSTANCE_CUSTOM.x;
+	h = UV.y;
+	float k = 1.0 - smoothstep(fade.x, fade.y, length(o - CAMERA_POSITION_WORLD));
+	if (s > hole.x && s < hole.y) k = 0.0;
+	if (abs(INSTANCE_CUSTOM.y) < swath_hw) {
+		for (int i = 0; i < n_cuts; i++) {
+			vec4 c = cuts[i];
+			if (abs(c.x - lane) < 0.5 && s > c.y && s < c.z) { k = 0.0; break; }
+		}
+	}
+	VERTEX = k > 0.01 ? vec3(VERTEX.x, VERTEX.y * k, VERTEX.z) : vec3(0.0);
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = MODEL_NORMAL_MATRIX * NORMAL;
+	bool tall = UV.x > 0.5;
+	ic = (tall && INSTANCE_CUSTOM.z > 0.5) ? flower : nip;
+	if (s > zoom.x && s < zoom.y) ic = tall ? mix(zoom_col, vec3(1.0), 0.2) : mix(nip, zoom_col, 0.62);
+	ic *= COLOR.r;
+}
+void fragment() {
+	vec3 n = normalize(wn);
+	float side = n.y > 0.5 ? 1.1 : (0.92 + 0.06 * n.x - 0.05 * n.z);
+	vec3 col = ic * mix(0.6, 1.06, h) * side;
+	col += rim * smoothstep(0.6, 1.0, h) * (n.y > 0.5 ? 1.0 : 0.35);
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	ALBEDO = mix(col, fog_col, smoothstep(fog_range.x, fog_range.y, dist));
+}
+"""
+
+## Flat soft water. UV = (lateral, s); `span` = the two banks (s), with a thin foam line at each.
+const MEADOW_WATER := """
+shader_type spatial;
+render_mode unshaded;
+uniform vec2 span = vec2(0.0, 10.0);
+uniform float round_r = 0.0;                 // > 0: a pond; UV = metres from its centre, round_r = its radius
+uniform vec3 c_a : source_color = vec3(0.3, 0.5, 0.68);
+uniform vec3 c_b : source_color = vec3(0.36, 0.56, 0.72);
+uniform vec3 c_foam : source_color = vec3(0.9, 0.93, 0.95);
+uniform vec3 fog_col : source_color = vec3(1.0, 0.85, 0.66);
+uniform vec2 fog_range = vec2(90.0, 650.0);
+varying vec3 wp;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float d = round_r > 0.0 ? round_r - length(UV) : min(UV.y - span.x, span.y - UV.y);
+	if (d < 0.0) discard;
+	vec3 col = mix(c_a, c_b, vn(UV * 0.12 + TIME * 0.05));
+	col = mix(col, c_b * 1.06, smoothstep(2.2, 0.3, d) * 0.5);
+	col = mix(col, c_foam, step(d, 0.14 + 0.1 * vn(UV * 1.3 + vec2(TIME * 0.3, 0.0))));
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	ALBEDO = mix(col, fog_col, smoothstep(fog_range.x, fog_range.y, dist));
+}
+"""
+
+## Soft blob shadow under a cat (quad UV 0..1).
+const MEADOW_SHADOW := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+void fragment() {
+	vec2 p = (UV - 0.5) * 2.0;
+	ALBEDO = vec3(0.0);
+	ALPHA = 0.36 * smoothstep(1.0, 0.45, length(p));
 }
 """

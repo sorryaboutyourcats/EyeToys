@@ -21,6 +21,8 @@ extends Node3D
 ## Levels (scripts/racer/racer_level.gd): the same rules in different worlds.
 ## Level 1 = the city described above. Level 2 = Koi River: a koi in an ink-wash
 ## painting, carp and catfish as traffic, a weir as the jump (one look: ink).
+## Level 3 = Catnip Meadow: cats pushing mowers through catnip (every mower
+## leaves a swath), a river as the jump, zoomies patches (one look: meadow).
 ## Pick the level with the Level card on the intro (setting laneracer/level);
 ## each level has its own course, traffic seeds and leaderboard.
 ## Desktop: mouse = gaze, Space = brake, S = squint, G = right wink.
@@ -29,13 +31,14 @@ extends Node3D
 
 const ID := "laneracer"
 const TITLE := "Lane Racer"
-const BLURB := "Eyes open = gas, closed = brake.\nLook at a lane to switch lanes.\nLevel 1 city · Level 2 koi river."
+const BLURB := "Eyes open = gas, closed = brake.\nLook at a lane to switch lanes.\nCity · koi river · catnip meadow."
 const CUSTOM_BEST := true     # the menu card shows the leaderboard's best time (menu_best)
 
 const LANES := [-5.4, -1.8, 1.8, 5.4]
-const CAR_Z := -10.0          # the car sits this far ahead of the player
-const RIG_Y := 2.2            # the player's rig is raised to look over the car
-const DESKTOP_PITCH := -12.0
+## The camera. These are level 1's and 2's values; a level can set its own (RacerLevel `camera`).
+var CAR_Z := -10.0            # the car sits this far ahead of the player
+var RIG_Y := 2.2              # the player's rig is raised to look over the car
+var DESKTOP_PITCH := -12.0
 ## A level's traffic is the same every run (fair for the leaderboard): every
 ## random choice about traffic comes from RNGs seeded by the level
 ## (traffic_seed / queue_seed in RacerLevel), and rows are scheduled by track
@@ -54,11 +57,18 @@ const JUMP_GRAVITY := 30.0
 ## Lane picking: only gaze on the road between PICK_NEAR and PICK_FAR metres ahead of
 ## the car (the painted zone) changes lanes. Looking further down the road, or up at
 ## signs, locks the lanes (the zone turns grey) so you can look ahead freely.
-const PICK_NEAR := -3.0
-const PICK_START := 3.5       # where the painted pads begin (just past the car's nose)
-const PICK_FAR := 18.0
-const PICK_UNLOCK := 15.0     # once locked, look this close again to unlock (no flicker at the edge)
-const PICK_BAR := 2.5         # depth of the bright line that marks the end of the zone
+## (Per level like the camera: RacerLevel `camera`.)
+var PICK_NEAR := -3.0
+var PICK_START := 3.5         # where the painted pads begin (just past the car's nose)
+var PICK_FAR := 18.0
+var PICK_UNLOCK := 15.0       # once locked, look this close again to unlock (no flicker at the edge)
+var PICK_BAR := 2.5           # depth of the bright line that marks the end of the zone
+var PICK_Y := 0.05            # height of the pads above the road
+var PICK_FRAME := false       # true: each pad is a full frame (near edge and solid sides), not just a fade towards the far bar
+## The jump (per level: RacerLevel `jump`): take-off speed upwards = forward speed x JUMP_K, within JUMP_VY.
+var JUMP_K := 0.17
+var JUMP_VY := Vector2(10.0, 15.0)
+var JUMP_G := JUMP_GRAVITY
 ## The ramp lane (3) stays free of traffic for this far before the rails.
 const RAMP_CLEAR := 1000.0
 const RAMP_EVAC := 1250.0     # traffic starts leaving the ramp lane this far out, so it is empty by RAMP_CLEAR
@@ -101,6 +111,8 @@ var crashes := 0
 var near_misses := 0
 var perfect_shifts := 0
 var jumps := 0
+var pickups := 0
+var live_traffic := false   # the level's traffic is animated every frame (veh.tick)
 var invuln := 0.0
 var wink_t := 0.0
 var wink_cool := 0.0
@@ -160,7 +172,7 @@ var green_zone: MeshInstance3D
 var intro_panel: GazePanel
 var intro_cards: Array[GazePanel] = []
 var style_card: GazePanel
-var engine: AudioStreamPlayer    # EngineSound or WaterSound (same controls: rpm, throttle, level)
+var engine: AudioStreamPlayer    # EngineSound, WaterSound or MowerSound (same controls: rpm, throttle, level)
 var _env_saved := {}
 var _sun: DirectionalLight3D
 
@@ -174,6 +186,22 @@ func start(p_ctx) -> void:
 	L = RacerLevel.def(level)
 	veh = L.vehicles
 	race_len = L.race_len
+	var cam: Dictionary = L.get("camera", {})
+	CAR_Z = cam.get("car_z", CAR_Z)
+	RIG_Y = cam.get("rig_y", RIG_Y)
+	DESKTOP_PITCH = cam.get("desktop_pitch", DESKTOP_PITCH)
+	PICK_NEAR = cam.get("pick_near", PICK_NEAR)
+	PICK_START = cam.get("pick_start", PICK_START)
+	PICK_FAR = cam.get("pick_far", PICK_FAR)
+	PICK_UNLOCK = cam.get("pick_unlock", PICK_UNLOCK)
+	PICK_BAR = cam.get("pick_bar", PICK_BAR)
+	PICK_Y = cam.get("pick_y", PICK_Y)
+	PICK_FRAME = cam.get("pick_frame", PICK_FRAME)
+	var jump: Dictionary = L.get("jump", {})
+	JUMP_K = jump.get("k", JUMP_K)
+	JUMP_VY = jump.get("vy", JUMP_VY)
+	JUMP_G = jump.get("gravity", JUMP_G)
+	live_traffic = L.get("live_traffic", false)
 	manual = L.gears and UI.get_setting("laneracer", "manual", false)
 	horn = UI.get_setting("laneracer", "horn", true)
 	trng.seed = L.traffic_seed
@@ -218,7 +246,10 @@ func start(p_ctx) -> void:
 			look = L.default_style
 	_apply_style(look)
 	_build_dashboard()
-	engine = WaterSound.new() if L.sound.get("engine", "engine") == "water" else EngineSound.new()
+	match L.sound.get("engine", "engine"):
+		"water": engine = WaterSound.new()
+		"mower": engine = MowerSound.new()
+		_: engine = EngineSound.new()
 	add_child(engine)
 	_place_world()
 	_show_intro()
@@ -258,6 +289,7 @@ func stop() -> void:
 ## (Re)build every visual with the given look. Game state is untouched, so this
 ## also works in the middle of a race (short hitch).
 func _apply_style(id: String) -> void:
+	RacerStyle.palette = L.get("palette", {})
 	style = RacerStyle.new(id)
 	style.apply_environment(ctx.environment)
 	city.set_style(style, world)
@@ -528,7 +560,7 @@ func _show_intro() -> void:
 	intro_cards.append(level_card)
 	var horn_card := GazePanel.new(Vector2(0.62, 0.18), "", 26)
 	var set_horn_text := func():
-		horn_card.set_text(str(L.text.horn_on) if horn else "%s: OFF" % ("Horn" if level == 1 else "Splash"))
+		horn_card.set_text(str(L.text.horn_on) if horn else "%s: OFF" % L.text.get("horn_name", "Horn" if level == 1 else "Splash"))
 	set_horn_text.call()
 	ctx.add_card(anchor, horn_card, 0.8, func():
 		horn = not horn
@@ -780,6 +812,7 @@ func tick(delta: float) -> void:
 	_place_world()
 	_update_traffic(delta)
 	_update_car_visuals(delta)
+	city.tick(delta, self)
 
 	rig_x = lerpf(rig_x, car_x, 1.0 - exp(-delta * 2.5))
 	ctx.set_rig_offset(Vector3(rig_x, RIG_Y, 0))
@@ -810,6 +843,15 @@ func _drive(delta: float) -> void:
 	if speed >= GEARS[gear] - 0.1 and throttle > 0.2:
 		rpm += randf_range(-250.0, 0.0)   # bouncing off the limiter
 	invuln = maxf(0.0, invuln - delta)
+	# Stretches of the course that give a speed kick when driven over (level 3: zoomies patches).
+	for p: Dictionary in city.pickups:
+		if not p.taken and dist > p.s0 and dist < p.s1 and absf(car_x - (LANES[p.lane] as float)) < 1.4 and not airborne:
+			p.taken = true
+			pickups += 1
+			speed += 3.0
+			_msg(L.text.get("pickup", "BOOST!"), 0.8, Color(1.0, 0.9, 0.45))
+			_snd("pickup")
+			print("[racer] pickup #%d at %.0f m" % [pickups, dist])
 
 	if dist >= race_len:
 		state = "finish"
@@ -897,7 +939,9 @@ func _draw_picker(delta: float) -> void:
 		_road_strip(s0, s1, x, 1.45, Color(f, f.a * 0.35), f, 8)
 		# Side edges, so each lane reads as its own pad.
 		for ex: float in [-1.5, 1.5]:
-			_road_strip(s0, s1, x + ex, 0.07, Color(b, b.a * 0.2), Color(b, b.a * 0.7), 8)
+			_road_strip(s0, s1, x + ex, 0.07, Color(b, b.a * (0.8 if PICK_FRAME else 0.2)), Color(b, b.a * (0.9 if PICK_FRAME else 0.7)), 8)
+		if PICK_FRAME:
+			_road_strip(s0 - 0.14, s0, x, 1.57, Color(b, b.a * 0.8), Color(b, b.a * 0.8), 1)
 		_road_strip(s1, dist + PICK_FAR, x, 1.57, b, b, 1)
 	picker_mesh.surface_end()
 
@@ -910,7 +954,7 @@ func _road_strip(s0: float, s1: float, x: float, hw: float, c0: Color, c1: Color
 	var pc := c0
 	for j in steps + 1:
 		var f := float(j) / steps
-		var t := world.transform * track.xf(lerpf(s0, s1, f), side, x, 0.05)
+		var t := world.transform * track.xf(lerpf(s0, s1, f), side, x, PICK_Y)
 		var l := t * Vector3(-hw, 0, 0)
 		var r := t * Vector3(hw, 0, 0)
 		var c := c0.lerp(c1, f)
@@ -961,8 +1005,8 @@ func _draw_trail(delta: float) -> void:
 	var w0: float = spec.w0
 	var w1: float = spec.w1
 	var alpha: float = spec.alpha
-	if flat and (airborne or car_y > 0.3):
-		return             # no wake while the koi is in the air
+	if (flat and (airborne or car_y > 0.3)) or (spec.offsets as Array).is_empty():
+		return             # no wake while the koi is in the air; no trail at all for the mowing cats
 	trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 	for sx: float in spec.offsets:
 		var pts: Array[Vector3] = []
@@ -1011,7 +1055,7 @@ func _train(delta: float) -> void:
 	if state == "race" and d < 430.0 and d > -30.0:
 		bell_t -= delta
 		if bell_t <= 0.0:
-			bell_t = 0.42 if level == 1 else 1.1      # a crossing bell rings fast; a temple bell tolls
+			bell_t = L.get("bell_every", 0.42 if level == 1 else 1.1)      # a crossing bell rings fast; a temple bell tolls
 			_snd("bell")
 		if horn_stage == 0 and d < 400.0:
 			horn_stage = 1
@@ -1034,12 +1078,12 @@ func _train(delta: float) -> void:
 			airborne = true
 			jumps += 1
 			speed = maxf(speed, 40.0)
-			car_vy = clampf(speed * 0.17, 10.0, 15.0)
-			_msg("JUMP!" if level == 1 else "LEAP!", 1.0, Color(0.4, 1.0, 0.5))
+			car_vy = clampf(speed * JUMP_K, JUMP_VY.x, JUMP_VY.y)
+			_msg(L.text.get("jump", "JUMP!" if level == 1 else "LEAP!"), 1.0, Color(0.4, 1.0, 0.5))
 			_snd("jump")
 			print("[racer] jump at %.0f km/h" % (speed * 3.6))
 	elif airborne:
-		car_vy -= JUMP_GRAVITY * delta
+		car_vy -= JUMP_G * delta
 		car_y += car_vy * delta
 		if car_y <= 0.0:
 			car_y = 0.0
@@ -1107,6 +1151,8 @@ func _set_brake_lights(t: Dictionary, on: bool) -> void:
 	if t.brake == on:
 		return
 	t.brake = on
+	if live_traffic:
+		return             # living traffic shows it by itself (veh.tick)
 	var old: Node3D = t.node
 	var node := _car_node(t)
 	node.transform = old.transform
@@ -1260,6 +1306,8 @@ func _update_traffic(delta: float) -> void:
 		var mir: MeshInstance3D = node.get_meta("mirror") if node.has_meta("mirror") else null
 		if mir:
 			mir.position.y = -2.0 * t.y
+		if live_traffic:
+			veh.tick(node, t, delta, t.z > CAR_Z - 110.0)
 		if t.z > 30.0 or t.z < SPAWN_Z - 60.0:
 			node.queue_free()
 			traffic.remove_at(i)
@@ -1283,7 +1331,7 @@ func _stop_short(t: Dictionary, delta: float, at_gate: bool) -> void:
 				_set_brake_lights(t, true)
 				if not t.honked and gap < 12.0:
 					t.honked = true
-					_snd("honk")
+					_snd("cutoff" if L.sound.has("cutoff") else "honk")
 		if gap < 0.4:
 			# Hard guarantee: never touch our bumper.
 			t.speed = minf(t.speed, maxf(speed - 3.0, 0.0))
@@ -1431,8 +1479,9 @@ func _submit(who: String) -> void:
 	var headline := "%s   %s" % [RacerBoard.fmt(tot), ("#%d" % rank) if rank > 0 else ""]
 	if crashes > 0:
 		headline += "\n%s + %d crash%s × 10 s" % [_fmt_time(race_t), crashes, "" if crashes == 1 else "es"]
-	var detail := "top %d km/h · %d near misses%s%s%s" % [roundi(top_speed * 3.6 * float(L.speed_scale)), near_misses,
+	var detail := "top %d km/h · %d near misses%s%s%s%s" % [roundi(top_speed * 3.6 * float(L.speed_scale)), near_misses,
 		(" · %d perfect shifts" % perfect_shifts) if manual else "",
+		(" · %d %s" % [pickups, L.text.get("pickups", "boosts")]) if pickups > 0 else "",
 		(" · %s" % L.text.jumped) if jumps > 0 else "",
 		(" · %d %s%s" % [honks, L.text.honks, "" if honks == 1 else ("es" if level == 2 else "s")]) if horn and honks > 0 else ""]
 	ctx.finish_game(roundi(tot * 10.0), detail, {"headline": "LANE RACER  ·  LEVEL %d: %s\n%s" % [level, str(L.name).to_upper(), headline],

@@ -10,6 +10,10 @@ extends RefCounted
 ##          halos, sparse rain.
 ##   ink  : level 2 (Koi River) only. Ink wash on rice paper, no post pass:
 ##          every material is paper x ink with world-space grain and mist.
+##   meadow: level 3 (cats mowing catnip) only. Flat faceted colours in late
+##          afternoon light, a peach sky with clouds, no post pass. Its colours
+##          come from the level's `palette` (RacerLevel), set in `palette`
+##          before the style is made.
 
 const STYLES := ["cel", "ps1", "rain"]
 const NAMES := {"cel": "CEL", "ps1": "PS1", "rain": "RAIN"}
@@ -21,7 +25,20 @@ const ENV_PROPS := ["background_mode", "background_color", "sky", "sky_rotation"
 	"glow_bloom", "glow_hdr_threshold", "glow_blend_mode", "fog_enabled", "fog_light_color", "fog_density",
 	"fog_sky_affect"]
 
+## Level 3's defaults; the level definition overrides any of them.
+const MEADOW := {
+	"sky_top": Color(0.4, 0.55, 0.85), "sky_hor": Color(1.0, 0.85, 0.66), "cloud_lit": Color(1.0, 0.92, 0.8), "cloud_shade": Color(0.86, 0.68, 0.64),
+	"cloud_scale": 0.45, "cloud_cover": 0.66, "cloud_soft": 0.06,
+	"grass": [Color(0.33, 0.4, 0.2), Color(0.37, 0.44, 0.22)],
+	"nips": [Color(0.36, 0.56, 0.36), Color(0.3, 0.52, 0.46)], "flowers": [Color(0.56, 0.68, 0.42), Color(0.5, 0.68, 0.56)],
+	"rim": Color(0.2, 0.13, 0.0), "bed": 0.6, "zoom": Color(0.9, 0.86, 0.6),
+	"swath": [Color(0.6, 0.46, 0.32), Color(0.66, 0.51, 0.35)], "cue": Color(0.3, 1.0, 0.45),
+	"water": [Color(0.3, 0.5, 0.68), Color(0.36, 0.56, 0.72)], "foam": Color(0.9, 0.93, 0.95),
+	"tint": Vector3(1.1, 0.98, 0.84), "amb": 0.6, "sun": 0.55, "fog": Vector2(90.0, 650.0), "blade_fade": Vector2(40.0, 60.0),
+}
+
 static var _shaders := {}
+static var palette := {}                   # the current level's palette (meadow look)
 static var _texs := {}
 static var _font: Font
 
@@ -41,9 +58,12 @@ static func next_id(cur: String) -> String:
 
 
 func _init(p_id: String) -> void:
-	id = p_id if (p_id in STYLES or p_id == "ink") else "cel"
+	id = p_id if (p_id in STYLES or p_id == "ink" or p_id == "meadow") else "cel"
 	match id:
 		"ink": fog_col = PAPER
+		"meadow":
+			fog_col = pal("sky_hor")
+			MowCat.reset({"tint": pal("tint"), "amb": pal("amb"), "sun": pal("sun"), "fog_col": fog_col, "fog_range": pal("fog")})
 		"cel": fog_col = Color(0.16, 0.07, 0.3)
 		"ps1": fog_col = Color(0.09, 0.06, 0.2)
 		_: fog_col = Color(0.05, 0.03, 0.09)
@@ -53,6 +73,11 @@ func _init(p_id: String) -> void:
 		sf.font_names = PackedStringArray(["Inter", "Arial Black", "Impact", "Arial", "sans-serif"])
 		sf.font_weight = 800
 		_font = sf
+
+
+## A colour or number of the meadow look: the level's palette, else the default.
+static func pal(key: String) -> Variant:
+	return palette.get(key, MEADOW[key])
 
 
 # ---------------------------------------------------------------- environment
@@ -71,6 +96,15 @@ func apply_environment(env: Environment) -> void:
 	match id:
 		"ink":
 			env.background_color = PAPER
+		"meadow":
+			var sky := Sky.new()
+			sky.sky_material = _sm("MEADOW_SKY", {"top": pal("sky_top"), "hor": pal("sky_hor"), "c_lit": pal("cloud_lit"), "c_shade": pal("cloud_shade"),
+				"scale": pal("cloud_scale"), "cover": pal("cloud_cover"), "soft": pal("cloud_soft")})
+			sky.radiance_size = Sky.RADIANCE_SIZE_32
+			env.sky = sky
+			env.background_mode = Environment.BG_SKY
+			env.ambient_light_color = Color(1, 1, 1)
+			env.ambient_light_energy = 1.0
 		"cel":
 			var sky := Sky.new()
 			sky.sky_material = _sm("CEL_SKY", {"fog_color": fog_col})
@@ -109,6 +143,8 @@ func set_light_yaw(yaw: float) -> void:
 	var l := Basis(Vector3.UP, yaw) * LIGHT
 	for m in _lit_shader_mats:
 		m.set_shader_parameter("light_dir", l)
+	if id == "meadow":
+		MowCat.set_light(Basis(Vector3.UP, yaw) * Vector3(-0.45, 0.8, 0.5))
 
 
 # ---------------------------------------------------------------- materials
@@ -144,6 +180,8 @@ func lit(c: Color, gloss := 0.0, tex := "grain", uvs := Vector2(0.5, 0.5)) -> Ma
 	match id:
 		"ink":
 			m = _sm("INK_WASH", {"ink": c, "paper": PAPER})
+		"meadow":
+			m = MowCat.solid(c)
 		"cel":
 			m = _sm("CEL", {"albedo": c, "lit": 1.0, "gloss": gloss, "fog_color": fog_col}, true)
 		"ps1":
@@ -168,6 +206,8 @@ func emit(c: Color, energy := 1.0) -> Material:
 	match id:
 		"ink":      # an accent (vermilion, indigo): flat, and it survives the mist a little longer
 			m = _sm("INK_WASH", {"ink": c, "paper": PAPER, "top": 0.0, "mist_amt": 0.6})
+		"meadow":   # flat and bright (paint, cues), untinted by the afternoon light
+			m = MowCat.solid(c, {"amb": 0.95 * energy, "sun": 0.1, "tint": Vector3(1, 1, 1)})
 		"cel":
 			m = _sm("CEL", {"albedo": c, "lit": 0.0, "fog_color": fog_col})
 		"ps1":
@@ -290,6 +330,39 @@ func fish(body: Color, patch: Color, half_len: float, o := {}) -> ShaderMaterial
 	return m
 
 
+## Meadow look: the special surfaces. "ground", "bed" (a lane's catnip bed, with
+## the mowed swaths), "catnip" (the clumps), "water", "shadow".
+func meadow(kind: String, params := {}) -> ShaderMaterial:
+	var key := "M%s%s" % [kind, params]
+	if _mats.has(key):
+		return _mats[key]
+	var p := {"fog_col": fog_col, "fog_range": pal("fog")}
+	var sw: Array = pal("swath")
+	var nips: Array = pal("nips")
+	var grass: Array = pal("grass")
+	match kind:
+		"ground":
+			p.merge({"c1": grass[0], "c2": grass[1]})
+		"bed":
+			var beds: Array[Color] = []
+			for n: Color in nips:
+				var b: Color = (grass[0] as Color).lerp(n, 0.3) * float(pal("bed"))
+				b.a = 1.0
+				beds.append(b)
+			p.merge({"bed_a": beds[0], "bed_b": beds[1], "sw1": sw[0], "sw2": sw[1], "cue": pal("cue")})
+		"catnip":
+			p.merge({"rim": pal("rim"), "zoom_col": pal("zoom"), "fade": pal("blade_fade")})
+		"water":
+			var w: Array = pal("water")
+			p.merge({"c_a": w[0], "c_b": w[1], "c_foam": pal("foam")})
+		"shadow":
+			p = {}
+	p.merge(params, true)
+	var m := _sm("MEADOW_" + kind.to_upper(), p)
+	_mats[key] = m
+	return m
+
+
 func road_paint() -> Material:
 	return lit(Color(0.85, 0.85, 0.8) if id != "rain" else Color(0.32, 0.32, 0.34))
 
@@ -337,6 +410,9 @@ func pick_colors() -> Array[Color]:
 	if id == "ink":      # indigo washes; vermilion for the lane you are looking at
 		return [Color(0.16, 0.24, 0.6, 0.5), Color(0.1, 0.16, 0.5, 0.95), Color(0.8, 0.22, 0.12, 0.4), Color(0.75, 0.16, 0.1, 0.95),
 			Color(0.2, 0.28, 0.6, 0.16), Color(0.16, 0.24, 0.55, 0.6)]
+	if id == "meadow":   # stronger: the pads float over pale catnip in daylight
+		return [Color(0.2, 0.95, 1.0, 0.6), Color(0.3, 1.0, 1.0, 1.0), Color(1.0, 1.0, 1.0, 0.55), Color(1.0, 1.0, 1.0, 1.0),
+			Color(0.2, 0.95, 1.0, 0.24), Color(0.25, 1.0, 1.0, 0.85)]
 	return [Color(0.2, 0.9, 1.0, 0.38), Color(0.35, 1.0, 1.0, 1.0), Color(1.0, 1.0, 1.0, 0.3), Color(1.0, 1.0, 1.0, 0.95),
 		Color(0.2, 0.9, 1.0, 0.12), Color(0.2, 0.9, 1.0, 0.55)]
 
@@ -344,6 +420,8 @@ func pick_colors() -> Array[Color]:
 ## The trail behind the player. Cars: two ribbons of light at tail-light height,
 ## facing the viewer. Ink: a V-shaped wake lying on the water.
 func trail_spec() -> Dictionary:
+	if id == "meadow":      # no trail: the mowed swath is the trail
+		return {"offsets": [], "height": 0.0, "flat": true, "spread": 0.0, "w0": 0.0, "w1": 0.0, "time": 0.1, "max": 1.0, "alpha": 0.0}
 	if id == "ink":
 		return {"offsets": [-0.55, 0.55], "height": 0.05, "flat": true, "spread": 1.5, "w0": 0.14, "w1": 0.05, "time": 0.22, "max": 6.0, "alpha": 0.7}
 	return {"offsets": [-0.63, 0.63], "height": 0.72, "flat": false, "spread": 0.0, "w0": 0.1, "w1": 0.02, "time": 0.12, "max": 3.0, "alpha": 0.9}

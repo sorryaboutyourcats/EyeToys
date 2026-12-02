@@ -5,7 +5,7 @@ extends RefCounted
 ##
 ##   1  City       cars at night (looks: cel / ps1 / rain), train crossing
 ##   2  Koi River  a koi in an ink-wash painting (one look: ink), a weir
-##   (3 is planned: cats mowing catnip. Add its definition here.)
+##   3  Catnip     cats pushing mowers through catnip (one look: meadow), a river
 ##
 ## Fields:
 ##   course      {curves, fork, fork_m, jump_s} for RacerTrack (empty = level 1's)
@@ -17,8 +17,18 @@ extends RefCounted
 ##   queue       kinds waiting at the jump's gate
 ##   sound       game sound name -> sfx name; "engine" picks the continuous sound
 ##   text        words shown to the player
+## Optional (levels 1 and 2 use the game's defaults):
+##   camera      where the player sits and where lanes are picked, in metres:
+##               car_z (the vehicle, negative = ahead), rig_y (the rig is raised by this; the eye is about 1.6 m above),
+##               desktop_pitch (degrees), pick_near..pick_far (gaze this far ahead of the vehicle picks lanes),
+##               pick_start (where the painted pads begin), pick_unlock, pick_bar, pick_y (height of the pads)
+##   palette     colours and numbers of the look (see RacerStyle.MEADOW for the keys)
+##               pick_frame (true: pads are full frames)
+##   jump        {k, vy, gravity}: upward take-off speed = forward speed x k, within vy (Vector2 min, max)
+##   live_traffic  true = the game calls vehicles.tick() for every traffic vehicle each frame
+##   bell_every  seconds between warning bells before the jump
 
-const COUNT := 2
+const COUNT := 3
 const SETTING := "level"
 
 const DEFS := {
@@ -70,6 +80,55 @@ const DEFS := {
 			"intro": "Eyes open = swim.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the koi to move into it.\nThe river parts around an island, then a weir: LEAP from the right lane.",
 			"warn": "WEIR!  LEAP: RIGHT LANE", "gate": "ROCKS!  LEAP = RIGHT LANE", "honk": "BLOOP!",
 			"jumped": "leapt the weir", "horn_on": "Splash: ON (wink LEFT eye)\nred-ring fish move over", "honks": "splash",
+		},
+	},
+	3: {
+		"name": "Catnip Meadow",
+		"course": {
+			"curves": [[220.0, 520.0, 0.0018], [580.0, 840.0, -0.0020], [1340.0, 1640.0, -0.0014],
+				[1700.0, 2000.0, 0.0020], [2040.0, 2340.0, -0.0016], [2900.0, 3180.0, -0.0018], [3220.0, 3460.0, 0.0018], [3500.0, 3700.0, -0.0012]],
+			"fork": [900.0, 1070.0, 1290.0, 1460.0],
+			"fork_m": 14.0,
+			"jump_s": 2700.0,
+		},
+		"race_len": 3800.0,
+		"traffic_seed": 5005,
+		"queue_seed": 6006,
+		"world": preload("res://scripts/racer/racer_meadow.gd"),
+		"vehicles": preload("res://scripts/racer/racer_cats.gd"),
+		"styles": ["meadow"],
+		"default_style": "meadow",
+		"gears": false,
+		"kinds": [[0.2, "big"], [0.45, "small"]],
+		"kind_default": "cat",
+		"queue": ["cat", "small", "big"],
+		"speed_scale": 0.2,
+		"live_traffic": true,
+		"bell_every": 0.9,
+		"sound": {"engine": "mower", "bell": "chime", "horn": "quack", "honk": "bikebell", "cutoff": "meow", "jump": "hop", "land": "thump",
+			"bad": "yowl", "pickup": "sparkle"},
+		"text": {
+			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nThe path splits around a pond, then a river: take the DOCK in the right lane.",
+			"warn": "RIVER!  DOCK: RIGHT LANE", "gate": "FENCE!  DOCK = RIGHT LANE", "honk": "DING DING!", "jump": "HOP!",
+			"jumped": "hopped the river", "horn_on": "Bell: ON (wink LEFT eye)\nsleepy cats (green gem) move over", "horn_name": "Bell", "honks": "ring",
+			"pickup": "ZOOMIES!  ¢50", "pickups": "zoomies",
+		},
+		# Closer than the other levels: the cat is small. The cat sits about 29 degrees below the horizon and the pads
+		# 14-18 degrees down, which is more than the project's +-15 degree comfort rule; to be judged in the headset.
+		"camera": {"car_z": -6.0, "rig_y": 3.2, "desktop_pitch": -18.0,
+			"pick_near": 2.5, "pick_start": 9.0, "pick_far": 14.0, "pick_unlock": 12.0, "pick_bar": 0.5, "pick_y": 0.68, "pick_frame": true},
+		# A low hop: the eye is not raised for the jump, and the cat must not fly up out of view.
+		"jump": {"k": 0.06, "vy": Vector2(4.0, 5.5), "gravity": 30.0},
+		# Late afternoon: sage and blue-sage catnip with amber tips on a dark bed, light-brown swaths, a peach sky.
+		"palette": {
+			"sky_top": Color(0.4, 0.55, 0.85), "sky_hor": Color(1.0, 0.85, 0.66), "cloud_lit": Color(1.0, 0.92, 0.8), "cloud_shade": Color(0.86, 0.68, 0.64),
+			"cloud_scale": 0.45, "cloud_cover": 0.66, "cloud_soft": 0.06,
+			"grass": [Color(0.33, 0.4, 0.2), Color(0.37, 0.44, 0.22)],
+			"nips": [Color(0.36, 0.56, 0.36), Color(0.3, 0.52, 0.46)], "flowers": [Color(0.56, 0.68, 0.42), Color(0.5, 0.68, 0.56)],
+			"rim": Color(0.2, 0.13, 0.0), "bed": 0.6, "zoom": Color(0.9, 0.86, 0.6),
+			"swath": [Color(0.6, 0.46, 0.32), Color(0.66, 0.51, 0.35)], "cue": Color(0.3, 1.0, 0.45),
+			"water": [Color(0.3, 0.5, 0.68), Color(0.36, 0.56, 0.72)], "foam": Color(0.9, 0.93, 0.95),
+			"tint": Vector3(1.1, 0.98, 0.84), "amb": 0.6, "sun": 0.55, "fog": Vector2(90.0, 650.0), "blade_fade": Vector2(40.0, 60.0),
 		},
 	},
 }

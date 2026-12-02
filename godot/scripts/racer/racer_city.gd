@@ -29,6 +29,7 @@ var flashers: Array = []         # [node A, node B] pairs that blink alternately
 var _bld := [[], []]             # per side: {s, d, w, h, i}
 var _median: Array = []
 var _features: Array = []        # [s, kind, data]
+var pickups: Array = []          # {s0, s1, lane, taken}: stretches that give a speed kick when driven over (level 3)
 
 
 func _init(p_track: RacerTrack, p_race_len: float) -> void:
@@ -100,6 +101,11 @@ func clear() -> void:
 	chunks.clear()
 	train_cars.clear()
 	flashers.clear()
+
+
+## Called every frame with the game (level 3 keeps its mowing up to date here).
+func tick(_delta: float, _game: Node) -> void:
+	pass
 
 
 ## Keep chunks around `dist` alive. Builds at most `max_new` chunks per call.
