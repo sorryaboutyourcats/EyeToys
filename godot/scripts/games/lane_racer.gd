@@ -26,6 +26,12 @@ const CAR_Z := -10.0          # the car sits this far ahead of the player
 const RIG_Y := 2.2            # the player's rig is raised to look over the car
 const DESKTOP_PITCH := -12.0
 const RACE_LEN := 3300.0
+## Level 1's traffic is the same every run (fair for the leaderboard): every
+## random choice about traffic comes from RNGs seeded with these, and rows are
+## scheduled by track distance, not by frame timing.
+const LEVEL := 1
+const TRAFFIC_SEED := 1001
+const QUEUE_SEED := 2002
 const GEARS := [16.0, 28.0, 41.0, 55.0, 72.0, 92.0]      # top speed per gear, m/s
 const GEAR_ACCEL := [15.0, 12.5, 10.0, 8.2, 6.6, 5.0]
 const BRAKE := 30.0
@@ -37,9 +43,9 @@ const JUMP_GRAVITY := 30.0
 ## signs, locks the lanes (the zone turns grey) so you can look ahead freely.
 const PICK_NEAR := -3.0
 const PICK_START := 3.5       # where the painted pads begin (just past the car's nose)
-const PICK_FAR := 30.0
-const PICK_UNLOCK := 26.0     # once locked, look this close again to unlock (no flicker at the edge)
-const PICK_BAR := 4.0         # depth of the bright line that marks the end of the zone
+const PICK_FAR := 18.0
+const PICK_UNLOCK := 15.0     # once locked, look this close again to unlock (no flicker at the edge)
+const PICK_BAR := 2.5         # depth of the bright line that marks the end of the zone
 const TRAIL_TIME := 0.12      # seconds of light trail
 const TRAIL_MAX := 3.0        # metres, at most (it must end well before the player's view point)
 ## The ramp lane (3) stays free of traffic for this far before the rails.
@@ -111,6 +117,8 @@ var crash_flash := 0.0
 
 var traffic: Array = []
 var next_row := 140.0
+var trng := RandomNumberGenerator.new()    # traffic rows (seeded: same traffic every run)
+var qrng := RandomNumberGenerator.new()    # the cars queued at the train gate
 var queue_spawned := false
 var train_t := 0.0
 var bell_t := 0.0
@@ -136,6 +144,8 @@ func start(p_ctx) -> void:
 	center = gaze.head_origin
 	manual = UI.get_setting("laneracer", "manual", false)
 	autopilot = "--racer-auto" in OS.get_cmdline_user_args()
+	trng.seed = TRAFFIC_SEED
+	qrng.seed = QUEUE_SEED
 	ctx.set_env_props_visible(false)
 	var env: Environment = ctx.environment
 	for p in RacerStyle.ENV_PROPS:
@@ -704,25 +714,22 @@ const _CLEAR := Color(0, 0, 0, 0)
 
 ## The lane-picking zone, painted on the road ahead of the car: one pad per lane
 ## you can reach, fading in towards a bright line at the far end of the zone.
-## Cyan = live (target lane brightest, the lane you look at turns white).
-## Locked (you are looking further ahead): the other pads vanish and only your
-## own lane stays, in grey-white.
+## The pads only appear while your eyes are in the zone (and during the
+## countdown, so players learn where it is); looking further ahead hides them,
+## which is the "lanes locked" signal. Cyan = your lane, white = the lane you
+## are looking at (it becomes your lane a moment later).
 func _draw_picker(delta: float) -> void:
 	picker_mesh.clear_surfaces()
 	if not (state == "race" or state == "countdown"):
 		return
 	var k := 1.0 - exp(-delta * 12.0)
 	var visible_any := false
+	var picking := state == "countdown" or (not gaze_ahead and gaze_hover >= 0)
 	for i in 4:
 		var fill := _CLEAR
 		var bar := _CLEAR
-		if _lane_ok(i) and not airborne and not on_ramp:
-			if gaze_ahead:
-				# Locked: only your own lane stays, in grey-white ("you stay here").
-				if i == lane_target:
-					fill = Color(0.85, 0.85, 0.9, 0.22)
-					bar = Color(0.9, 0.9, 0.95, 0.85)
-			elif i == lane_target:
+		if picking and _lane_ok(i) and not airborne and not on_ramp:
+			if i == lane_target:
 				fill = Color(0.2, 0.9, 1.0, 0.38)
 				bar = Color(0.35, 1.0, 1.0, 1.0)
 			elif i == gaze_hover:
@@ -901,56 +908,100 @@ func _train(delta: float) -> void:
 
 # ---------------------------------------------------------------- traffic
 
-func _add_traffic(kind: String, lane: int, z: float, spd: float, brake := false) -> Dictionary:
-	var col: Color = RacerCars.COLORS.pick_random()
+static func _pick(a: Array, rng: RandomNumberGenerator) -> Variant:
+	return a[rng.randi() % a.size()]
+
+
+static func _shuffle(a: Array, rng: RandomNumberGenerator) -> void:
+	for i in range(a.size() - 1, 0, -1):
+		var j := rng.randi() % (i + 1)
+		var tmp: Variant = a[i]
+		a[i] = a[j]
+		a[j] = tmp
+
+
+func _add_traffic(kind: String, lane: int, z: float, spd: float, rng: RandomNumberGenerator, brake := false) -> Dictionary:
+	# Always draw the same number of values, whatever the kind, so the sequence never shifts.
+	var col: Color = _pick(RacerCars.COLORS, rng)
+	var bus_col: Color = _pick(RacerCars.BUS_COLORS, rng)
+	var route: String = _pick(RacerCars.BUS_ROUTES, rng)
+	var logo: String = _pick(RacerCars.TRUCK_LOGOS, rng)
 	var text := ""
 	match kind:
 		"taxi": col = RacerCars.TAXI
 		"bus":
-			col = RacerCars.BUS_COLORS.pick_random()
-			text = RacerCars.BUS_ROUTES.pick_random()
-		"truck": text = RacerCars.TRUCK_LOGOS.pick_random()
+			col = bus_col
+			text = route
+		"truck": text = logo
 	var node := RacerCars.traffic(style, kind, col, brake, text)
 	world.add_child(node)
 	var t := {"node": node, "kind": kind, "col": col, "brake": brake, "text": text, "lane": lane, "x": LANES[lane], "z": z,
-		"speed": spd, "knocked": false, "passed": false, "vy": 0.0, "y": 0.0, "spin": 0.0, "rot": 0.0,
-		"change_at": 1e9, "target": -1, "blink": 0.0, "len": RacerCars.LENGTH[kind]}
+		"speed": spd, "cruise": spd, "knocked": false, "passed": false, "vy": 0.0, "y": 0.0, "spin": 0.0, "rot": 0.0,
+		"change_at": 1e9, "roll": rng.randf(), "target": -1, "blink": 0.0, "len": RacerCars.LENGTH[kind],
+		"stopping": false, "honked": false}
 	traffic.append(t)
 	return t
 
 
-func _spawn_row() -> void:
+## Swap a traffic car's brake lights (rebuilds its node from cached meshes).
+func _set_brake_lights(t: Dictionary, on: bool) -> void:
+	if t.brake == on:
+		return
+	t.brake = on
+	var old: Node3D = t.node
+	var node := RacerCars.traffic(style, t.kind, t.col, on, t.text)
+	node.transform = old.transform
+	world.add_child(node)
+	old.queue_free()
+	t.node = node
+
+
+## One row of traffic, scheduled at track distance `row` (the player's distance
+## when it appears); it appears SPAWN_Z ahead. Every value comes from `trng` in a
+## fixed order, so the rows are identical every run.
+func _spawn_row(row: float) -> void:
 	var T := RacerTrack
-	var p := clampf(dist / RACE_LEN, 0.0, 1.0)
-	next_row = dist + lerpf(80.0, 34.0, p) * randf_range(0.8, 1.3)
-	var s := _s_at(SPAWN_Z)
+	var rng := trng
+	var p := clampf(row / RACE_LEN, 0.0, 1.0)
+	next_row = row + lerpf(80.0, 34.0, p) * rng.randf_range(0.8, 1.3)
+	var s := row + (CAR_Z - SPAWN_Z)
+	var z0 := CAR_Z - (s - dist)        # where that is relative to the car right now
+	var n := 1 + int(rng.randf() < 0.3 + p * 0.6) + int(rng.randf() < p * 0.45)   # 1..3, never all 4 lanes
+	var fork_l := rng.randi() % 2
+	var fork_r := 2 + rng.randi() % 2
+	var cars := []
+	for i in 3:
+		cars.append([rng.randf(), rng.randf_range(-12.0, 12.0), rng.randf_range(20.0, 33.0), rng.randf(), rng.randf_range(-170.0, -70.0)])
 	# Keep the run-up to the train clear: nothing near the crossing, nothing in the ramp lane.
 	if s > T.TRAIN_S - 340.0 and s < T.TRAIN_S + 160.0:
 		return
-	var n := 1 + int(randf() < 0.3 + p * 0.6) + int(randf() < p * 0.45)   # 1..3, never all 4 lanes
 	var lanes := [0, 1, 2, 3]
 	# Nothing spawns in the ramp lane well before the crossing (spawns drift forward before we reach them).
 	var ramp_run := s > T.TRAIN_S - RAMP_EVAC and s < T.TRAIN_S
 	if ramp_run:
 		lanes = [0, 1, 2]
 		n = mini(n, 2)
-	lanes.shuffle()
+	_shuffle(lanes, rng)
 	if s > T.FORK[0] - 220.0 and s < T.FORK[3] + 40.0:
 		# In the fork each branch has only two lanes: never block both in one row.
-		lanes = [randi() % 2, 2 if ramp_run else 2 + randi() % 2]
-		lanes.shuffle()
+		lanes = [fork_l, 2 if ramp_run else fork_r]
+		if rng.randf() < 0.5:
+			lanes.reverse()
 		n = mini(n, 2)
 	for i in n:
-		var r := randf()
+		var c: Array = cars[i]
+		var r: float = c[0]
 		var kind := "sedan"
 		if r < 0.12: kind = "van"
 		elif r < 0.2: kind = "truck"
 		elif r < 0.27: kind = "bus"
 		elif r < 0.42: kind = "taxi"
 		elif r < 0.65: kind = "hatch"
-		var t := _add_traffic(kind, lanes[i], SPAWN_Z + randf_range(-12.0, 12.0), randf_range(20.0, 33.0))
-		if p > 0.25 and randf() < 0.25:
-			t.change_at = randf_range(-170.0, -70.0)
+		var t := _add_traffic(kind, lanes[i], z0 + c[1], c[2], rng)
+		if autopilot:
+			print("[racer] row %.1f: %s lane %d at s %.1f, %.1f m/s %s" % [row, kind, lanes[i], s + c[1], c[2], t.col.to_html()])
+		if p > 0.25 and c[3] < 0.25:
+			t.change_at = c[4]
 
 
 func _lane_free(lane: int, z: float, ignore: Dictionary) -> bool:
@@ -962,18 +1013,18 @@ func _lane_free(lane: int, z: float, ignore: Dictionary) -> bool:
 
 func _update_traffic(delta: float) -> void:
 	var T := RacerTrack
-	if state == "race" and dist >= next_row and dist < RACE_LEN - 250.0:
-		_spawn_row()
+	while state == "race" and dist >= next_row and next_row < RACE_LEN - 250.0:
+		_spawn_row(next_row)
 	# Cars waiting at the crossing gate (lanes 0-2), brake lights on.
 	if not queue_spawned and dist > T.TRAIN_S - 430.0 and dist < T.TRAIN_S:
 		queue_spawned = true
 		for lane in 3:
 			var back: float = T.GATE + 4.0
 			for k in 2:
-				var kind: String = ["sedan", "hatch", "taxi", "van"].pick_random()
+				var kind: String = _pick(["sedan", "hatch", "taxi", "van"], qrng)
 				var vlen: float = RacerCars.LENGTH[kind]
-				_add_traffic(kind, lane, CAR_Z - (T.TRAIN_S - back - vlen * 0.5 - dist), 0.0, true)
-				back += vlen + randf_range(2.0, 3.5)
+				_add_traffic(kind, lane, CAR_Z - (T.TRAIN_S - back - vlen * 0.5 - dist), 0.0, qrng, true)
+				back += vlen + qrng.randf_range(2.0, 3.5)
 	for i in range(traffic.size() - 1, -1, -1):
 		var t: Dictionary = traffic[i]
 		var node: Node3D = t.node
@@ -997,8 +1048,11 @@ func _update_traffic(delta: float) -> void:
 				elif t.z < -180.0:
 					t.z = 100.0        # past the removal line below
 			# Moving traffic never runs the crossing: it slows to a stop behind the queue (lanes 0-2).
-			if t.speed > 0.0 and s < T.TRAIN_S and s > T.TRAIN_S - T.GATE - 60.0:
+			var at_gate: bool = s < T.TRAIN_S and s > T.TRAIN_S - T.GATE - 60.0
+			if t.speed > 0.0 and at_gate:
 				t.speed = move_toward(t.speed, 0.0, 22.0 * delta)
+			_stop_short(t, delta, at_gate)
+			node = t.node          # (brake lights may have rebuilt it)
 			t.z += (speed - t.speed) * delta
 			if autopilot and in_run and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and t.x > 3.7 and t.speed > 0.0:
 				print("[racer] RAMP LANE BLOCKED by %s at %.0f m before the rails (z %.0f)" % [t.kind, T.TRAIN_S - s, t.z])
@@ -1013,7 +1067,7 @@ func _update_traffic(delta: float) -> void:
 						opts.append(nl)
 				t.change_at = 1e9
 				if not opts.is_empty():
-					t.target = opts.pick_random()
+					t.target = opts[int(t.roll * opts.size()) % opts.size()]
 					t.blink = 1.0
 			if t.target >= 0:
 				var bl: Array = node.get_meta("blinkers")
@@ -1031,7 +1085,8 @@ func _update_traffic(delta: float) -> void:
 			# Collision / near miss with the player.
 			var dz: float = t.z - CAR_Z
 			var reach: float = (t.len + 4.4) * 0.5
-			if state == "race" and invuln <= 0.0 and not airborne and car_y < 0.8 and absf(dz) < reach and absf(t.x - car_x) < 1.9:
+			# A car mostly behind us never crashes into us: it stopped short (see _stop_short).
+			if state == "race" and invuln <= 0.0 and not airborne and car_y < 0.8 and absf(dz) < reach and dz < reach * 0.35 and absf(t.x - car_x) < 1.9:
 				_crash(t)
 			elif not t.passed and dz > reach:
 				t.passed = true
@@ -1050,6 +1105,35 @@ func _update_traffic(delta: float) -> void:
 		if t.z > 30.0 or t.z < SPAWN_Z - 60.0:
 			node.queue_free()
 			traffic.remove_at(i)
+
+
+## If we cut in front of a car (or slow down in front of it), it brakes hard,
+## honks and stays behind us instead of hitting us. Afterwards it speeds back up.
+func _stop_short(t: Dictionary, delta: float, at_gate: bool) -> void:
+	var reach: float = (t.len + 4.4) * 0.5
+	var dz: float = t.z - CAR_Z                       # > 0: it is behind us
+	var gap: float = dz - reach                       # bumper-to-bumper
+	# In our way: in the lane we are in, or the one we are moving into.
+	var in_path: bool = absf(t.x - car_x) < 2.6 or (absf(t.x - (LANES[lane_target] as float)) < 2.6 and absf(car_x - t.x) < 4.0)
+	var threat: bool = state == "race" and not airborne and dz > reach * 0.35 and in_path and t.speed > speed - 0.5
+	if threat:
+		var closing: float = t.speed - speed
+		if gap < closing * closing / 40.0 + 6.0:
+			t.speed = move_toward(t.speed, maxf(speed - 2.0, 0.0), 45.0 * delta)
+			if not t.stopping:
+				t.stopping = true
+				_set_brake_lights(t, true)
+				if not t.honked and gap < 12.0:
+					t.honked = true
+					ctx.sfx.play("honk")
+		if gap < 0.4:
+			# Hard guarantee: never touch our bumper.
+			t.speed = minf(t.speed, maxf(speed - 3.0, 0.0))
+	elif t.stopping and not at_gate and (not in_path or gap > 20.0):
+		t.speed = move_toward(t.speed, t.cruise, 7.0 * delta)
+		if t.speed >= t.cruise - 0.1:
+			t.stopping = false
+			_set_brake_lights(t, false)
 
 
 func _crash(t: Dictionary) -> void:

@@ -1,21 +1,26 @@
 extends Node3D
-## CALIBRATE - 15 targets across the comfortable eye range. For each, we compare
+## CALIBRATE - 9 targets (3 x 3) across the comfortable eye range. For each, we compare
 ## where the tracker says you're looking (raw, uncalibrated) with where the
 ## target really is, both in head-local angles, then fit a correction
 ## (see CalibFit) and save it. Unsteady points (blinks, wandering) are retried.
 ##
 ## Tip for players: keep your head still and look at the centre of each dot.
+##
+## Why 9 and not 15: the correction has only 6 numbers, and the outer dots fix
+## them. In simulation (affine + "worse looking up" tracker error, 0.4-0.8 deg
+## noise per dot) 9 dots with 1.3 s sampling land within about 0.03-0.1 deg of
+## the old 15-dot run, in a bit over half the time.
 
 const ID := "calibrate"
 const TITLE := "Calibrate"
-const BLURB := "Fix gaze that reads too high\nor off to one side.\n15 dots, about 40 seconds."
+const BLURB := "Fix gaze that reads too high\nor off to one side.\n9 dots, about 25 seconds."
 
-const YAWS := [-20.0, -10.0, 0.0, 10.0, 20.0]
+const YAWS := [-20.0, 0.0, 20.0]
 const PITCHES := [14.0, 0.0, -14.0]
 const DIST := 2.0
 const CAPTURE_DEG := 15.0   # uncalibrated gaze may be well off; be generous
 const SETTLE := 0.4
-const SAMPLE := 0.9
+const SAMPLE := 1.3         # a little longer per dot than before, to make up for fewer dots
 const TIMEOUT := 5.0
 const MAX_SPREAD := 2.0     # median abs deviation (deg) above this = unsteady, retry
 
