@@ -6,6 +6,9 @@ extends Node3D
 ##   Optional manual gears: wink your RIGHT eye to shift up. Shift in the
 ##   green zone for a Perfect Shift (speed kick).
 ## Near misses (passing close at speed) give a speed kick: risk vs. reward.
+## Optional horn: wink your LEFT eye to honk. Cars with a green roof light (the
+## same cars every run) pull over to the next lane when honked at.
+## Leaderboard (scripts/racer/racer_board.gd): time + 10 s per crash.
 ##
 ## The course (scripts/racer/racer_track.gd) has gentle curves, a fork where the
 ## road splits into two 2-lane branches, and a train crossing where the right
@@ -20,6 +23,7 @@ extends Node3D
 const ID := "laneracer"
 const TITLE := "Lane Racer"
 const BLURB := "Eyes open = gas, closed = brake.\nLook at a lane to switch lanes.\nFork, train jump, 3.3 km."
+const CUSTOM_BEST := true     # the menu card shows the leaderboard's best time (menu_best)
 
 const LANES := [-5.4, -1.8, 1.8, 5.4]
 const CAR_Z := -10.0          # the car sits this far ahead of the player
@@ -32,6 +36,11 @@ const RACE_LEN := 3300.0
 const LEVEL := 1
 const TRAFFIC_SEED := 1001
 const QUEUE_SEED := 2002
+const HONKABLE := 0.4         # share of traffic that pulls over when honked at (chosen by the seed)
+const HONK_RANGE := 110.0     # metres ahead that a honk reaches
+const HONK_COOL := 0.7
+const KEYS := ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N",
+	"O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "DEL", "OK"]
 const GEARS := [16.0, 28.0, 41.0, 55.0, 72.0, 92.0]      # top speed per gear, m/s
 const GEAR_ACCEL := [15.0, 12.5, 10.0, 8.2, 6.6, 5.0]
 const BRAKE := 30.0
@@ -58,6 +67,14 @@ var center: Vector3
 var state := "intro"      # intro | countdown | race | finish
 var state_t := 0.0
 var manual := false
+var horn := true            # left wink honks
+var lwink_t := 0.0
+var honk_cool := 0.0
+var honks := 0
+var initials := ""
+var initials_typed := false
+var name_panel: GazePanel
+var name_cards: Array[GazePanel] = []
 var autopilot := false
 var auto_brake := false
 var auto_lift := false
@@ -143,6 +160,7 @@ func start(p_ctx) -> void:
 	gaze = ctx.gaze
 	center = gaze.head_origin
 	manual = UI.get_setting("laneracer", "manual", false)
+	horn = UI.get_setting("laneracer", "horn", true)
 	autopilot = "--racer-auto" in OS.get_cmdline_user_args()
 	trng.seed = TRAFFIC_SEED
 	qrng.seed = QUEUE_SEED
@@ -223,7 +241,7 @@ func _apply_style(id: String) -> void:
 	add_child(car)
 	for t in traffic:
 		(t.node as Node3D).queue_free()
-		t.node = RacerCars.traffic(style, t.kind, t.col, t.brake, t.text)
+		t.node = _car_node(t)
 		world.add_child(t.node)
 	picker.material_override = style.ribbon("picker")
 	trail.material_override = style.ribbon("trail")
@@ -431,7 +449,9 @@ func _show_intro() -> void:
 	var c := Vector3(0, center.y, 0)
 	var lids_ok: bool = ctx.has_eyelid_data() or not gaze.xr_active
 	var note := "" if lids_ok else "\n(No eyelid data: gas is automatic, close your eyes to brake.\nTurn on OSC in SteamVR's Steam Link settings for full control.)"
-	intro_panel = GazePanel.new(Vector2(1.6, 0.5), "LANE RACER\nEyes open = gas.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane to move into it.\nThe road forks (pick a side) and a train crosses: take the RAMP in the right lane.%s" % note, 28)
+	var best := RacerBoard.best(LEVEL)
+	var best_txt := "" if best.is_empty() else "\nRecord: %s %s" % [best.name, RacerBoard.fmt(best.total)]
+	intro_panel = GazePanel.new(Vector2(1.6, 0.56), "LANE RACER  ·  LEVEL %d\nEyes open = gas.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the car to move into it.\nThe road forks and a train crosses: take the RAMP in the right lane.\nTime + 10 s per crash.%s%s" % [LEVEL, best_txt, note], 26)
 	anchor.add_child(intro_panel)
 	intro_panel.position = UI.place(c, 0.0, 0.0, 9.0, 2.4)
 	intro_panel.look_at(anchor.to_global(c), Vector3.UP, true)
@@ -448,10 +468,19 @@ func _show_intro() -> void:
 		UI.set_setting("laneracer", "manual", manual)
 		set_gears_text.call())
 	ctx.add_card(anchor, style_card, 0.8, _cycle_style)
+	var horn_card := GazePanel.new(Vector2(0.62, 0.18), "", 26)
+	var set_horn_text := func():
+		horn_card.set_text("Horn: ON (wink LEFT eye)\ngreen-light cars pull over" if horn else "Horn: OFF")
+	set_horn_text.call()
+	ctx.add_card(anchor, horn_card, 0.8, func():
+		horn = not horn
+		UI.set_setting("laneracer", "horn", horn)
+		set_horn_text.call())
 	start_card.position = UI.place(c, 0.0, 0.0, -4.0, 2.4)
 	gears_card.position = UI.place(c, 0.0, -14.0, -4.0, 2.4)
 	style_card.position = UI.place(c, 0.0, 14.0, -4.0, 2.4)
-	for card in [start_card, gears_card, style_card]:
+	horn_card.position = UI.place(c, 0.0, 0.0, -9.5, 2.4)
+	for card in [start_card, gears_card, style_card, horn_card]:
 		card.look_at(anchor.to_global(c), Vector3.UP, true)
 		intro_cards.append(card)
 
@@ -467,7 +496,7 @@ func _start_countdown() -> void:
 	dash.visible = true
 	state = "countdown"
 	state_t = 0.0
-	print("[racer] start (manual gears: %s, eyelid data: %s, style: %s)" % [manual, ctx.has_eyelid_data(), style.id])
+	print("[racer] start level %d (manual gears: %s, horn: %s, eyelid data: %s, style: %s)" % [LEVEL, manual, horn, ctx.has_eyelid_data(), style.id])
 
 
 # ---------------------------------------------------------------- input
@@ -489,6 +518,51 @@ func _eyes() -> void:
 			_shift_up()
 	else:
 		wink_t = 0.0
+	# Left-eye wink: left shut, right open = honk.
+	honk_cool = maxf(0.0, honk_cool - get_process_delta_time())
+	if op.x < 0.3 and op.y > 0.7:
+		lwink_t += get_process_delta_time()
+		if lwink_t > 0.07 and honk_cool <= 0.0 and horn and state == "race":
+			honk_cool = HONK_COOL
+			_honk()
+	else:
+		lwink_t = 0.0
+
+
+## Honk: the green-light (honkable) cars ahead in our lane, or the lane we are
+## moving into, pull over to a free neighbouring lane, away from us if they can.
+func _honk() -> void:
+	honks += 1
+	ctx.sfx.play("honk")
+	var moved := 0
+	var T := RacerTrack
+	for t in traffic:
+		if t.knocked or not t.honkable or t.yielded or t.speed <= 0.0 or t.target >= 0:
+			continue
+		var ahead: float = CAR_Z - t.z
+		if ahead < 3.0 or ahead > HONK_RANGE:
+			continue
+		if absf(t.x - car_x) > 2.2 and absf(t.x - (LANES[lane_target] as float)) > 2.2:
+			continue
+		var s := _s_at(t.z)
+		var in_fork: bool = s > T.FORK[0] - 140.0 and s < T.FORK[3]
+		var opts := []
+		for dl in [-1, 1]:
+			var nl: int = t.lane + dl
+			var into_ramp: bool = nl == 3 and s > T.TRAIN_S - RAMP_EVAC - 100.0 and s < T.TRAIN_S + 40.0
+			if nl >= 0 and nl < 4 and nl != lane_target and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and (nl >= 2) != (t.lane >= 2)):
+				opts.append(nl)
+		if opts.is_empty():
+			continue
+		# Prefer the side away from where we are.
+		opts.sort_custom(func(a, b): return absf(LANES[a] - car_x) > absf(LANES[b] - car_x))
+		t.target = opts[0]
+		t.blink = 0.15
+		t.yielded = true
+		moved += 1
+	if moved > 0:
+		_msg("BEEP BEEP!", 0.6, Color(0.5, 1.0, 0.5))
+	print("[racer] honk #%d moved %d car(s)" % [honks, moved])
 
 
 ## The lane the player is looking at (-1 = none). The gaze ray is dropped onto
@@ -625,6 +699,8 @@ func tick(delta: float) -> void:
 		"race":
 			race_t += delta
 			_drive(delta)
+		"name", "done":
+			speed = maxf(0.0, speed - 25.0 * delta)
 		"finish":
 			speed = maxf(0.0, speed - 12.0 * delta)
 			engine.level = maxf(0.0, 1.0 - state_t / 1.2)     # engine winds down past the line
@@ -680,7 +756,7 @@ func _drive(delta: float) -> void:
 
 func _steer(delta: float) -> void:
 	var gl := _gaze_lane()
-	if gl >= 0 and state != "intro":
+	if gl >= 0 and (state == "race" or state == "countdown"):
 		if gl == gaze_lane:
 			gaze_lane_t += delta
 		else:
@@ -920,7 +996,7 @@ static func _shuffle(a: Array, rng: RandomNumberGenerator) -> void:
 		a[j] = tmp
 
 
-func _add_traffic(kind: String, lane: int, z: float, spd: float, rng: RandomNumberGenerator, brake := false) -> Dictionary:
+func _add_traffic(kind: String, lane: int, z: float, spd: float, rng: RandomNumberGenerator, brake := false, honkable := false) -> Dictionary:
 	# Always draw the same number of values, whatever the kind, so the sequence never shifts.
 	var col: Color = _pick(RacerCars.COLORS, rng)
 	var bus_col: Color = _pick(RacerCars.BUS_COLORS, rng)
@@ -933,14 +1009,27 @@ func _add_traffic(kind: String, lane: int, z: float, spd: float, rng: RandomNumb
 			col = bus_col
 			text = route
 		"truck": text = logo
-	var node := RacerCars.traffic(style, kind, col, brake, text)
-	world.add_child(node)
-	var t := {"node": node, "kind": kind, "col": col, "brake": brake, "text": text, "lane": lane, "x": LANES[lane], "z": z,
+	var t := {"node": null, "kind": kind, "col": col, "brake": brake, "text": text, "lane": lane, "x": LANES[lane], "z": z,
 		"speed": spd, "cruise": spd, "knocked": false, "passed": false, "vy": 0.0, "y": 0.0, "spin": 0.0, "rot": 0.0,
 		"change_at": 1e9, "roll": rng.randf(), "target": -1, "blink": 0.0, "len": RacerCars.LENGTH[kind],
-		"stopping": false, "honked": false}
+		"stopping": false, "honked": false, "honkable": honkable, "yielded": false}
+	t.node = _car_node(t)
+	world.add_child(t.node)
 	traffic.append(t)
 	return t
+
+
+## A traffic car's node; honkable cars get a green light bar on the roof.
+func _car_node(t: Dictionary) -> Node3D:
+	var node := RacerCars.traffic(style, t.kind, t.col, t.brake, t.text)
+	if t.honkable:
+		var roof: float = {"van": 2.15, "truck": 3.3, "bus": 3.2, "taxi": 1.75}.get(t.kind, 1.5)
+		var bar := MeshInstance3D.new()
+		bar.mesh = RacerGeo.box(Vector3(1.5, 0.22, 0.6))
+		bar.material_override = style.emit(Color(0.2, 1.0, 0.35), 3.0)
+		bar.position = Vector3(0, roof + 0.05, 0.3)
+		node.add_child(bar)
+	return node
 
 
 ## Swap a traffic car's brake lights (rebuilds its node from cached meshes).
@@ -949,7 +1038,7 @@ func _set_brake_lights(t: Dictionary, on: bool) -> void:
 		return
 	t.brake = on
 	var old: Node3D = t.node
-	var node := RacerCars.traffic(style, t.kind, t.col, on, t.text)
+	var node := _car_node(t)
 	node.transform = old.transform
 	world.add_child(node)
 	old.queue_free()
@@ -971,7 +1060,7 @@ func _spawn_row(row: float) -> void:
 	var fork_r := 2 + rng.randi() % 2
 	var cars := []
 	for i in 3:
-		cars.append([rng.randf(), rng.randf_range(-12.0, 12.0), rng.randf_range(20.0, 33.0), rng.randf(), rng.randf_range(-170.0, -70.0)])
+		cars.append([rng.randf(), rng.randf_range(-12.0, 12.0), rng.randf_range(20.0, 33.0), rng.randf(), rng.randf_range(-170.0, -70.0), rng.randf()])
 	# Keep the run-up to the train clear: nothing near the crossing, nothing in the ramp lane.
 	if s > T.TRAIN_S - 340.0 and s < T.TRAIN_S + 160.0:
 		return
@@ -997,9 +1086,9 @@ func _spawn_row(row: float) -> void:
 		elif r < 0.27: kind = "bus"
 		elif r < 0.42: kind = "taxi"
 		elif r < 0.65: kind = "hatch"
-		var t := _add_traffic(kind, lanes[i], z0 + c[1], c[2], rng)
+		var t := _add_traffic(kind, lanes[i], z0 + c[1], c[2], rng, false, c[5] < HONKABLE)
 		if autopilot:
-			print("[racer] row %.1f: %s lane %d at s %.1f, %.1f m/s %s" % [row, kind, lanes[i], s + c[1], c[2], t.col.to_html()])
+			print("[racer] row %.1f: %s lane %d at s %.1f, %.1f m/s %s%s" % [row, kind, lanes[i], s + c[1], c[2], t.col.to_html(), " honkable" if t.honkable else ""])
 		if p > 0.25 and c[3] < 0.25:
 			t.change_at = c[4]
 
@@ -1076,7 +1165,7 @@ func _update_traffic(delta: float) -> void:
 				if t.blink > 0.0:
 					t.blink -= delta
 				else:
-					t.x = move_toward(t.x, LANES[t.target], 2.2 * delta)
+					t.x = move_toward(t.x, LANES[t.target], (5.0 if t.yielded else 2.2) * delta)
 					if absf(t.x - LANES[t.target]) < 0.01:
 						t.lane = t.target
 						t.target = -1
@@ -1180,12 +1269,107 @@ func _update_car_visuals(delta: float) -> void:
 func _finish() -> void:
 	engine.level = 0.0
 	engine.stop()
+	var tot := RacerBoard.total(race_t, crashes)
+	var rank := RacerBoard.rank_for(LEVEL, tot)
+	print("[racer] total %.2f (time %.2f + %d crashes) would rank #%d" % [tot, race_t, crashes, rank])
+	if autopilot or ctx.autotest:
+		_submit("")          # dev runs never go on the board
+	elif rank <= RacerBoard.SHOW:
+		_show_name_entry(rank, tot)
+	else:
+		_submit(str(UI.get_setting("laneracer", "initials", "YOU")))
+
+
+## Arcade initials: a gaze keyboard (look at a letter, or look + trigger).
+func _show_name_entry(rank: int, tot: float) -> void:
+	state = "name"
+	dash.visible = false
+	msg_t = 0.0
+	initials = str(UI.get_setting("laneracer", "initials", ""))
+	initials_typed = false
+	var c := Vector3(0, center.y, 0)
+	var crash_txt := "" if crashes == 0 else "  (%s + %d crash%s)" % [_fmt_time(race_t), crashes, "" if crashes == 1 else "es"]
+	name_panel = GazePanel.new(Vector2(1.5, 0.3), "", 34, Color(0.05, 0.05, 0.1, 0.85))
+	name_panel.set_meta("head", "%s  #%d!   %s%s" % ["NEW RECORD" if rank == 1 else "TOP %d" % RacerBoard.SHOW, rank, RacerBoard.fmt(tot), crash_txt])
+	anchor.add_child(name_panel)
+	name_panel.position = UI.place(c, 0.0, 0.0, 11.0, 2.4)
+	name_panel.look_at(anchor.to_global(c), Vector3.UP, true)
+	name_panel.set_accent(rank == 1)
+	for i in KEYS.size():
+		var k: String = KEYS[i]
+		var card := GazePanel.new(Vector2(0.25, 0.2), k, 40 if k.length() == 1 else 30)
+		ctx.add_card(anchor, card, 0.6, _on_key.bind(k))
+		card.position = UI.place(c, 0.0, -21.0 + (i % 7) * 7.0, 3.5 - (i / 7) * 6.0, 2.3)
+		card.look_at(anchor.to_global(c), Vector3.UP, true)
+		name_cards.append(card)
+	_update_name_panel()
+	ctx.sfx.play("win")
+
+
+func _update_name_panel() -> void:
+	var slots := ""
+	for i in 3:
+		slots += (initials[i] if i < initials.length() else "_") + " "
+	name_panel.set_text("%s\nYour initials:   %s   (look at OK when done)" % [name_panel.get_meta("head"), slots.strip_edges()])
+
+
+func _on_key(k: String) -> void:
+	if state != "name":
+		return
+	ctx.sfx.play("tick")
+	match k:
+		"DEL":
+			initials_typed = true
+			initials = initials.substr(0, maxi(initials.length() - 1, 0))
+		"OK":
+			if initials.strip_edges() == "":
+				return
+			UI.set_setting("laneracer", "initials", initials)
+			_submit(initials)
+			return
+		_:
+			if not initials_typed:
+				initials = ""          # the first letter replaces last time's initials
+				initials_typed = true
+			if initials.length() < 3:
+				initials += k
+	_update_name_panel()
+
+
+## Save the run (unless `who` is empty) and show the result with the board.
+func _submit(who: String) -> void:
+	for card in name_cards:
+		ctx.remove_card(card)
+	name_cards.clear()
+	if name_panel:
+		name_panel.queue_free()
+		name_panel = null
+	state = "done"
+	var tot := RacerBoard.total(race_t, crashes)
+	var id := ""
+	var rank := 0
+	if who != "":
+		var entry := {"name": who, "time": snappedf(race_t, 0.01), "crashes": crashes, "total": snappedf(tot, 0.01),
+			"manual": manual, "horn": horn, "style": style.id, "date": Time.get_datetime_string_from_system(false, true)}
+		rank = RacerBoard.add(LEVEL, entry)
+		id = entry.id
+		print("[racer] leaderboard: %s %s -> rank #%d" % [who, RacerBoard.fmt(tot), rank])
 	# Back to floor level before the result panel is placed in front of the player.
 	ctx.set_rig_offset(Vector3.ZERO)
 	if not gaze.xr_active:
 		ctx.desktop_camera.rotation.x = 0.0
-	var score := int(maxf(0.0, (150.0 - race_t) * 40.0 + near_misses * 25.0 + perfect_shifts * 20.0 + jumps * 50.0 - crashes * 100.0))
-	ctx.finish_game(score, "Time %s   top %d km/h\n%d crashes · %d near misses%s%s" % [
-		_fmt_time(race_t), roundi(top_speed * 3.6), crashes, near_misses,
+	var headline := "%s   %s" % [RacerBoard.fmt(tot), ("#%d" % rank) if rank > 0 else ""]
+	if crashes > 0:
+		headline += "\n%s + %d crash%s × 10 s" % [_fmt_time(race_t), crashes, "" if crashes == 1 else "es"]
+	var detail := "top %d km/h · %d near misses%s%s%s" % [roundi(top_speed * 3.6), near_misses,
 		(" · %d perfect shifts" % perfect_shifts) if manual else "",
-		" · jumped the train" if jumps > 0 else ""])
+		" · jumped the train" if jumps > 0 else "",
+		(" · %d honk%s" % [honks, "" if honks == 1 else "s"]) if horn and honks > 0 else ""]
+	ctx.finish_game(roundi(tot * 10.0), detail, {"headline": "LANE RACER  ·  LEVEL %d\n%s" % [LEVEL, headline],
+		"is_best": rank == 1, "board": RacerBoard.text(LEVEL, id)})
+
+
+## The menu card's "best" line (main reads CUSTOM_BEST).
+static func menu_best() -> String:
+	var b := RacerBoard.best(LEVEL)
+	return "record: none yet" if b.is_empty() else "record: %s %s" % [b.name, RacerBoard.fmt(b.total)]

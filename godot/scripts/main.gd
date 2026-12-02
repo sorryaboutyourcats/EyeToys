@@ -388,7 +388,10 @@ func _refresh_game_cards() -> void:
 		if c.has_meta("game"):
 			var g: GDScript = c.get_meta("game")
 			var endless: bool = g.get_script_constant_map().get("ENDLESS", false)
-			c.set_text("%s\n%s%s" % [g.TITLE, g.BLURB, "" if endless else "\nbest: %d" % UI.get_best(g.ID)])
+			var best_line := "" if endless else "\nbest: %d" % UI.get_best(g.ID)
+			if g.get_script_constant_map().get("CUSTOM_BEST", false):
+				best_line = "\n" + str(g.call("menu_best"))      # e.g. a time instead of points
+			c.set_text("%s\n%s%s" % [g.TITLE, g.BLURB, best_line])
 	_refresh_calib_card()
 
 
@@ -447,13 +450,17 @@ func set_hud(text: String) -> void:
 		hud.visible = true
 
 
-func finish_game(score: int, detail: String) -> void:
+## `result` (optional) lets a game present its own result: {headline: String,
+## is_best: bool, board: String (shown as a second panel, e.g. a leaderboard)}.
+## With a headline, the points-based "best" is not used.
+func finish_game(score: int, detail: String, result := {}) -> void:
 	if mode != "game":
 		return
 	mode = "result"
+	var custom := result.has("headline")
 	var prev := UI.get_best(current_game.ID)
-	var is_best := score > prev and not autotest
-	if is_best:
+	var is_best: bool = result.get("is_best", false) if custom else (score > prev and not autotest)
+	if is_best and not custom:
 		UI.set_best(current_game.ID, score)
 	print("[game] %s finished score=%d best=%d gaze=%s" % [current_game.ID, score, maxi(prev, score), gaze.source])
 	sfx.play("win" if is_best else "end")
@@ -462,20 +469,33 @@ func finish_game(score: int, detail: String) -> void:
 		game.visible = current_game.ID == "gazetest"  # keep the accuracy markers visible
 
 	_face_player(result_root)
-	var panel := GazePanel.new(Vector2(1.2, 0.5), "%s: %d\n%s\n%s" % [
-		current_game.TITLE, score, "NEW BEST!" if is_best else "best: %d" % maxi(prev, score), detail], 36)
-	panel.position = Vector3(0, 1.72, -2.1)
+	var text := "%s: %d\n%s\n%s" % [current_game.TITLE, score, "NEW BEST!" if is_best else "best: %d" % maxi(prev, score), detail]
+	if custom:
+		text = "%s\n%s" % [result.headline, detail]
+	var panel: GazePanel
+	if result.has("board"):
+		# Result on the left, board on the right (both within about ±17°).
+		panel = GazePanel.new(Vector2(0.66, 0.74), text, 32)
+		panel.position = Vector3(-0.36, 1.76, -2.1)
+		var board := GazePanel.new(Vector2(0.66, 0.74), result.board, 27)
+		board.position = Vector3(0.36, 1.76, -2.1)
+		result_root.add_child(board)
+		board.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
+	else:
+		panel = GazePanel.new(Vector2(1.2, 0.5), text, 36)
+		panel.position = Vector3(0, 1.72, -2.1)
 	panel.set_accent(is_best)
 	result_root.add_child(panel)
 	panel.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
 
 	var g := current_game
 	var again := GazePanel.new(Vector2(0.5, 0.16), "Play again", 36)
-	again.position = Vector3(-0.3, 1.3, -2.0)
+	var card_y := 1.24 if result.has("board") else 1.3
+	again.position = Vector3(-0.3, card_y, -2.0)
 	_add_card(result_root, again, 1.0, start_game.bind(g))
 	again.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
 	var back := GazePanel.new(Vector2(0.5, 0.16), "Menu", 36)
-	back.position = Vector3(0.3, 1.3, -2.0)
+	back.position = Vector3(0.3, card_y, -2.0)
 	_add_card(result_root, back, 1.0, show_menu)
 	back.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
 	_reset_cards(1.2)
