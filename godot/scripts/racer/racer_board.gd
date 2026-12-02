@@ -81,7 +81,7 @@ static func text(level: int, highlight_id := "") -> String:
 				lines.append("…")
 				lines.append(_row(i + 1, a[i], true))
 	lines.append("")
-	lines.append("M = manual gears   H = horn on")
+	lines.append("M = manual gears   H = horn on" if level == 1 else "H = splash on")
 	return "\n".join(lines)
 
 

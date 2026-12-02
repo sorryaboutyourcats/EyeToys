@@ -6,6 +6,10 @@ extends RefCounted
 ## Lane-space x is the offset as if the road were one straight 4-lane road
 ## (lanes at -5.4, -1.8, 1.8, 5.4). In the fork the left half (x < 0) shifts
 ## left and the right half shifts right by split(s), opening a median.
+##
+## The constants below are level 1 (the city). Other levels pass their own
+## curves / fork / jump position to _init (see RacerLevel); the instance
+## fields (curves, fork, fork_m, jump_s) are what the game and builders read.
 
 const STEP := 2.0
 ## Curvature bumps [from, to, peak 1/m]; each one is a sin^2 hump (smooth in and out).
@@ -25,12 +29,21 @@ const RAMP_H := 2.4
 const GATE := 12.5
 
 var total := 0.0
+var curves: Array = CURVES
+var fork: Array = FORK
+var fork_m := FORK_M
+var jump_s := TRAIN_S               # the big jump (level 1: the train crossing)
 var _p := PackedVector2Array()      # centreline (x, z)
 var _h := PackedFloat32Array()      # heading (radians, positive = right turn)
 
 
-func _init(length: float) -> void:
+## cfg (optional): {curves, fork, fork_m, jump_s} to replace the level-1 course.
+func _init(length: float, cfg := {}) -> void:
 	total = length
+	curves = cfg.get("curves", CURVES)
+	fork = cfg.get("fork", FORK)
+	fork_m = cfg.get("fork_m", FORK_M)
+	jump_s = cfg.get("jump_s", TRAIN_S)
 	var n := int(length / STEP) + 2
 	var pos := Vector2.ZERO
 	var th := 0.0
@@ -42,9 +55,9 @@ func _init(length: float) -> void:
 		pos += Vector2(sin(th), -cos(th)) * STEP
 
 
-static func curvature(s: float) -> float:
+func curvature(s: float) -> float:
 	var k := 0.0
-	for c in CURVES:
+	for c in curves:
 		var a: float = c[0]
 		var b: float = c[1]
 		if s > a and s < b:
@@ -74,17 +87,21 @@ static func _smoother(t: float) -> float:
 
 
 ## Half-width of the median at s (0 outside the fork).
-static func split(s: float) -> float:
-	if s <= FORK[0] or s >= FORK[3]:
+func split(s: float) -> float:
+	var f0: float = fork[0]
+	var f1: float = fork[1]
+	var f2: float = fork[2]
+	var f3: float = fork[3]
+	if s <= f0 or s >= f3:
 		return 0.0
-	if s < FORK[1]:
-		return FORK_M * _smoother((s - FORK[0]) / (FORK[1] - FORK[0]))
-	if s > FORK[2]:
-		return FORK_M * _smoother((FORK[3] - s) / (FORK[3] - FORK[2]))
-	return FORK_M
+	if s < f1:
+		return fork_m * _smoother((s - f0) / (f1 - f0))
+	if s > f2:
+		return fork_m * _smoother((f3 - s) / (f3 - f2))
+	return fork_m
 
 
-static func split_slope(s: float) -> float:
+func split_slope(s: float) -> float:
 	return (split(s + 1.0) - split(s - 1.0)) * 0.5
 
 
@@ -103,7 +120,7 @@ func xf(s: float, side := 0.0, lateral := 0.0, y := 0.0) -> Transform3D:
 
 
 ## Lateral offset of lane-space x at s.
-static func lateral_of(s: float, x: float) -> float:
+func lateral_of(s: float, x: float) -> float:
 	return x + signf(x) * split(s)
 
 

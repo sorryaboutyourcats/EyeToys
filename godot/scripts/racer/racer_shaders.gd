@@ -321,3 +321,172 @@ void fragment() {
 	ALPHA = albedo.a;
 }
 """
+
+# ------------------------------------------------------------------ INK (level 2: Koi River)
+## Ink-wash look with no post-processing: every surface is "paper x ink". The
+## paper grain is a world-space noise (it fades with distance), so nothing is
+## locked to the screen and nothing swims in the headset. Distance fades to
+## bare paper (mist). The paper tone is deliberately not white.
+const INK_LIB := """
+uniform vec3 paper : source_color = vec3(0.78, 0.75, 0.67);
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 paper_at(vec3 p, float dist) {
+	float g = vnoise(p.xz * 0.9 + p.y * 0.7) * 0.6 + vnoise(p.xz * 9.0 + p.y * 6.0) * 0.4 * (1.0 - smoothstep(12.0, 60.0, dist));
+	return paper * (0.95 + 0.08 * g);
+}
+vec3 mist(vec3 c, float dist, float amount) { return mix(c, paper, smoothstep(70.0, 380.0, dist) * amount); }
+"""
+
+## The river (ground ribbons: UV = lane-space x and distance s, UV2.x = fork split).
+## Lanes are brush strokes that swell, thin and run dry; far away they get wider
+## and fainter instead of thinner (no shimmer).
+const INK_WATER := """
+shader_type spatial;
+render_mode unshaded;
+""" + INK_LIB + """
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float x = UV.x;
+	float s = UV.y;
+	float split = UV2.x;
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	float aa = fwidth(x) * 1.3 + 0.0001;
+	vec3 col = vec3(0.95, 0.97, 1.0);
+	for (int i = -1; i <= 1; i++) {
+		if (i == 0 && split > 0.3) continue;
+		float fi = float(i);
+		// One brush stroke per 17 m: it starts fat and wet, wanders, thins and runs dry.
+		float u = fract(s / 17.0 + fi * 0.31) / 0.74;
+		float lx = fi * 3.6 + 0.22 * (vnoise(vec2(s * 0.22, fi * 5.0)) - 0.5) + 0.05 * (vnoise(vec2(s * 2.3, fi)) - 0.5);
+		float w = (0.05 + 0.2 * pow(max(1.0 - u, 0.0), 1.6) + 0.06 * vnoise(vec2(s * 0.7, fi * 7.0 + 1.0))) * step(u, 1.0) * smoothstep(0.0, 0.05, u);
+		float we = max(w, aa);
+		float dry = mix(1.0, smoothstep(0.3, 0.55, vnoise(vec2(s * 2.6, x * 9.0 + fi * 3.0))), smoothstep(0.35, 0.9, u));
+		float core = 1.0 - smoothstep(we * 0.45, we, abs(x - lx));
+		float halo = 1.0 - smoothstep(we, we * 2.6 + 0.05, abs(x - lx));
+		col = mix(col, vec3(0.62, 0.64, 0.7), halo * 0.3 * step(u, 1.0) * (w / we));
+		col = mix(col, vec3(0.2, 0.21, 0.25), core * dry * 0.85 * (w / we));
+	}
+	// Faint outer strokes where the lanes end, and solid ones along the island in the fork.
+	float ew = max(0.05, aa);
+	col = mix(col, vec3(0.45, 0.46, 0.5), (1.0 - smoothstep(ew * 0.5, ew, abs(abs(x) - 7.35))) * 0.5 * (0.05 / ew));
+	if (split > 0.3) {
+		float iw = max(0.16, aa);
+		col = mix(col, vec3(0.12), (1.0 - smoothstep(iw * 0.5, iw, abs(abs(x) - 0.3))) * (0.16 / iw));
+	}
+	// A darker wash in the shallows along each bank.
+	col *= mix(1.0, 0.86, smoothstep(8.2, 9.9, abs(x)) * (0.6 + 0.4 * vnoise(vec2(s * 0.2, x))));
+	// Little wave marks near the viewer.
+	vec2 g = vec2(x / 2.4, s / 5.0);
+	vec2 f = fract(g);
+	if (abs(x) < 9.4 && hash(floor(g)) > 0.62 && f.x > 0.2 && f.x < 0.8) {
+		float d = abs(f.y - 0.5 - 0.1 * sin(f.x * 3.14159));
+		col = mix(col, vec3(0.6, 0.62, 0.66), (1.0 - smoothstep(0.012, 0.03, d)) * 0.55 * (1.0 - smoothstep(40.0, 110.0, dist)));
+	}
+	ALBEDO = mist(paper_at(wp, dist) * col, dist, 1.0);
+}
+"""
+
+## Any solid thing: flat ink tone, a little lighter on top (dry brush), brush variation in world space.
+const INK_WASH := """
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+uniform vec3 ink : source_color = vec3(0.2);
+uniform float top = 0.3;
+uniform float mist_amt = 1.0;
+""" + INK_LIB + """
+varying vec3 wp;
+varying vec3 wn;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = MODEL_NORMAL_MATRIX * NORMAL;
+}
+void fragment() {
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	vec3 c = ink;
+	c = mix(c, mix(c, vec3(1.0), 0.5), smoothstep(0.35, 0.95, normalize(wn).y) * top);
+	c *= 0.88 + 0.24 * vnoise(wp.xz * 1.3 + wp.y * 2.1);
+	ALBEDO = mist(paper_at(wp, dist) * c, dist, mist_amt);
+}
+"""
+
+## Mountains and canyon walls: dark at the crest, dissolving into mist at the foot (UV.y = height 0..1).
+const INK_RIDGE := """
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+uniform float ink = 0.4;
+""" + INK_LIB + """
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	float h = pow(smoothstep(0.0, 0.9, UV.y), 1.4);
+	float tex = 0.75 + 0.5 * vnoise(vec2(wp.x * 0.11 + wp.z * 0.07, wp.y * 0.03));
+	ALBEDO = paper_at(wp, dist) * vec3(1.0 - ink * h * tex);
+}
+"""
+
+## Fish. The mesh runs along Z (head at -half_len); UV = (around the body 0..1
+## with 0.25 = the back, along the body 0..1), UV.x > 1.5 marks fins. The body
+## and tail sway in the vertex shader: `phase` is driven by the game for the
+## player (faster with speed); traffic uses TIME.
+const INK_FISH := """
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+uniform vec3 body : source_color = vec3(0.3);
+uniform vec3 patch : source_color = vec3(0.1);
+uniform float patches = 0.0;      // 1 = koi pattern (patch colour blobs on the back), 0 = darker back
+uniform float bright = 1.0;       // > 1 lifts the body above the paper tone (a white koi)
+uniform float half_len = 2.2;
+uniform float phase = 0.0;
+uniform float self_rate = 4.0;    // sway speed from TIME (0 for the player)
+uniform float amp = 0.2;
+uniform float seed = 0.0;
+""" + INK_LIB + """
+varying vec3 wp;
+varying vec3 wn;
+void vertex() {
+	float t = phase + TIME * self_rate + seed * 1.7;
+	float w = smoothstep(-0.9, 1.0, VERTEX.z / half_len);
+	VERTEX.x += sin(VERTEX.z * (2.6 / half_len) - t) * amp * (0.1 + 0.9 * w * w);
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = MODEL_NORMAL_MATRIX * NORMAL;
+}
+void fragment() {
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	float up = normalize(wn).y;
+	vec3 col = body * bright;
+	if (UV.x > 1.5) {
+		// Fins: a thin wash with rays.
+		float ray = 0.82 + 0.18 * step(0.5, fract(UV.y * 9.0));
+		col = mix(vec3(0.8), mix(body * bright, patch, 0.35), 0.6) * ray;
+	} else {
+		float s = UV.y;
+		float a = abs(UV.x - 0.25);
+		if (patches > 0.5) {
+			float n = vnoise(vec2(s * 7.0 + seed * 3.0, UV.x * 9.0)) - 0.5;
+			// Kohaku: a red cap and two islands of red on the back, each off to one side.
+			float cap = 1.0 - smoothstep(0.09, 0.13, s + n * 0.05);
+			float b1 = smoothstep(0.24, 0.29, s + n * 0.12) * (1.0 - smoothstep(0.42, 0.48, s + n * 0.12));
+			float b2 = smoothstep(0.58, 0.63, s - n * 0.1) * (1.0 - smoothstep(0.76, 0.82, s - n * 0.1));
+			float a1 = abs(UV.x - 0.21);
+			float a2 = abs(UV.x - 0.30);
+			float m1 = 1.0 - smoothstep(0.10, 0.15, a1 + n * 0.08);
+			float m2 = 1.0 - smoothstep(0.09, 0.14, a2 + n * 0.08);
+			col = mix(col, patch, max(cap * (1.0 - smoothstep(0.16, 0.22, a)), max(b1 * m1, b2 * m2)));
+		} else {
+			col = mix(col, patch, (1.0 - smoothstep(0.06, 0.2, a)) * 0.75);
+			col *= 0.9 + 0.2 * step(0.5, fract(s * 22.0 + UV.x * 16.0));      // a hint of scales
+		}
+		// Seen from above the flanks turn away: that is the ink outline.
+		col = mix(vec3(0.07), col, smoothstep(0.22, 0.55, up));
+	}
+	ALBEDO = mist(paper_at(wp, dist) * col, dist, 0.85);
+}
+"""

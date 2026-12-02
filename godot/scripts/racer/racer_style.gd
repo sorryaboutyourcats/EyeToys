@@ -8,10 +8,13 @@ extends RefCounted
 ##          full resolution, no vertex snapping, no affine warp.
 ##   rain : wet asphalt that reflects the emissive parts of the city, bloom,
 ##          halos, sparse rain.
+##   ink  : level 2 (Koi River) only. Ink wash on rice paper, no post pass:
+##          every material is paper x ink with world-space grain and mist.
 
 const STYLES := ["cel", "ps1", "rain"]
 const NAMES := {"cel": "CEL", "ps1": "PS1", "rain": "RAIN"}
 const LIGHT := Vector3(-0.45, 0.85, 0.3)
+const PAPER := Color(0.78, 0.75, 0.67)     # ink look: the paper tone (toned down so it does not glare in the headset)
 ## Environment properties a style may change; the game saves and restores them.
 const ENV_PROPS := ["background_mode", "background_color", "sky", "sky_rotation", "ambient_light_source",
 	"ambient_light_color", "ambient_light_energy", "tonemap_mode", "glow_enabled", "glow_intensity",
@@ -38,8 +41,9 @@ static func next_id(cur: String) -> String:
 
 
 func _init(p_id: String) -> void:
-	id = p_id if p_id in STYLES else "cel"
+	id = p_id if (p_id in STYLES or p_id == "ink") else "cel"
 	match id:
+		"ink": fog_col = PAPER
 		"cel": fog_col = Color(0.16, 0.07, 0.3)
 		"ps1": fog_col = Color(0.09, 0.06, 0.2)
 		_: fog_col = Color(0.05, 0.03, 0.09)
@@ -65,6 +69,8 @@ func apply_environment(env: Environment) -> void:
 	env.glow_enabled = false
 	env.fog_enabled = false
 	match id:
+		"ink":
+			env.background_color = PAPER
 		"cel":
 			var sky := Sky.new()
 			sky.sky_material = _sm("CEL_SKY", {"fog_color": fog_col})
@@ -136,6 +142,8 @@ func lit(c: Color, gloss := 0.0, tex := "grain", uvs := Vector2(0.5, 0.5)) -> Ma
 		return _mats[key]
 	var m: Material
 	match id:
+		"ink":
+			m = _sm("INK_WASH", {"ink": c, "paper": PAPER})
 		"cel":
 			m = _sm("CEL", {"albedo": c, "lit": 1.0, "gloss": gloss, "fog_color": fog_col}, true)
 		"ps1":
@@ -158,6 +166,8 @@ func emit(c: Color, energy := 1.0) -> Material:
 		return _mats[key]
 	var m: Material
 	match id:
+		"ink":      # an accent (vermilion, indigo): flat, and it survives the mist a little longer
+			m = _sm("INK_WASH", {"ink": c, "paper": PAPER, "top": 0.0, "mist_amt": 0.6})
 		"cel":
 			m = _sm("CEL", {"albedo": c, "lit": 0.0, "fog_color": fog_col})
 		"ps1":
@@ -219,6 +229,7 @@ func building(i: int, far := false) -> Material:
 func road() -> Material:
 	if not _mats.has("road"):
 		match id:
+			"ink": _mats["road"] = _sm("INK_WATER", {"paper": PAPER})
 			"cel": _mats["road"] = _sm("CEL_ROAD", {"fog_color": fog_col})
 			"ps1": _mats["road"] = _sm("PS1", {"road": 1.0, "tex": tex_get("white"), "fog_color": fog_col}, true)
 			_:
@@ -231,6 +242,7 @@ func road() -> Material:
 func walk() -> Material:
 	if not _mats.has("walk"):
 		match id:
+			"ink": _mats["walk"] = _sm("INK_WASH", {"ink": Color(0.74, 0.74, 0.72), "paper": PAPER, "top": 0.0})
 			"cel": _mats["walk"] = lit(Color(0.42, 0.4, 0.5))
 			"ps1": _mats["walk"] = lit(Color(1, 1, 1), 0.0, "walk", Vector2(1, 1))
 			_:
@@ -243,11 +255,39 @@ func walk() -> Material:
 
 
 func ground() -> Material:
+	if id == "ink":
+		if not _mats.has("ground"):
+			_mats["ground"] = _sm("INK_WASH", {"ink": Color(0.9, 0.9, 0.88), "paper": PAPER, "top": 0.0})
+		return _mats["ground"]
 	return lit(Color(0.05, 0.05, 0.09))
 
 
 func curb() -> Material:
+	if id == "ink":
+		return lit(Color(0.1, 0.1, 0.11))      # the shoreline: one dark stroke
 	return lit(Color(0.6, 0.6, 0.68) if id != "rain" else Color(0.16, 0.16, 0.18))
+
+
+## Ink look: mountains / canyon walls that fade into mist at the foot (mesh UV.y = height 0..1).
+func ridge(ink: float) -> Material:
+	var key := "ridge%.2f" % ink
+	if not _mats.has(key):
+		_mats[key] = _sm("INK_RIDGE", {"ink": ink, "paper": PAPER})
+	return _mats[key]
+
+
+## Ink look: a fish. `patches` = koi pattern; `unique` = its own material (the
+## player's, whose sway phase the game drives).
+func fish(body: Color, patch: Color, half_len: float, o := {}) -> ShaderMaterial:
+	var key := "fish%s%s%.2f%s" % [body.to_html(), patch.to_html(), half_len, o]
+	if _mats.has(key) and not o.get("unique", false):
+		return _mats[key]
+	var m := _sm("INK_FISH", {"body": body, "patch": patch, "half_len": half_len, "paper": PAPER,
+		"patches": o.get("patches", 0.0), "bright": o.get("bright", 1.0), "amp": o.get("amp", 0.2),
+		"self_rate": o.get("rate", 4.0), "seed": o.get("seed", 0.0)})
+	if not o.get("unique", false):
+		_mats[key] = m
+	return m
 
 
 func road_paint() -> Material:
@@ -292,9 +332,27 @@ func ribbon(kind: String) -> StandardMaterial3D:
 	return s
 
 
+## How the lane-pick pads are painted: [your lane fill, bar, hovered lane fill, bar, other lanes fill, bar].
+func pick_colors() -> Array[Color]:
+	if id == "ink":      # indigo washes; vermilion for the lane you are looking at
+		return [Color(0.16, 0.24, 0.6, 0.5), Color(0.1, 0.16, 0.5, 0.95), Color(0.8, 0.22, 0.12, 0.4), Color(0.75, 0.16, 0.1, 0.95),
+			Color(0.2, 0.28, 0.6, 0.16), Color(0.16, 0.24, 0.55, 0.6)]
+	return [Color(0.2, 0.9, 1.0, 0.38), Color(0.35, 1.0, 1.0, 1.0), Color(1.0, 1.0, 1.0, 0.3), Color(1.0, 1.0, 1.0, 0.95),
+		Color(0.2, 0.9, 1.0, 0.12), Color(0.2, 0.9, 1.0, 0.55)]
+
+
+## The trail behind the player. Cars: two ribbons of light at tail-light height,
+## facing the viewer. Ink: a V-shaped wake lying on the water.
+func trail_spec() -> Dictionary:
+	if id == "ink":
+		return {"offsets": [-0.55, 0.55], "height": 0.05, "flat": true, "spread": 1.5, "w0": 0.14, "w1": 0.05, "time": 0.22, "max": 6.0, "alpha": 0.7}
+	return {"offsets": [-0.63, 0.63], "height": 0.72, "flat": false, "spread": 0.0, "w0": 0.1, "w1": 0.02, "time": 0.12, "max": 3.0, "alpha": 0.9}
+
+
 ## Light-trail colours [at the car, at the far end].
 func trail_colors() -> Array[Color]:
 	match id:
+		"ink": return [Color(0.2, 0.22, 0.3), Color(0.45, 0.47, 0.55)]
 		"cel": return [Color(1.0, 0.3, 0.6), Color(0.55, 0.25, 1.0)]
 		"ps1": return [Color(1.0, 0.15, 0.1), Color(0.85, 0.0, 0.35)]
 		_: return [Color(1.0, 0.1, 0.25), Color(0.35, 0.2, 1.0)]

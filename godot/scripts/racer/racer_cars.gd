@@ -156,6 +156,30 @@ static func traffic(style: RacerStyle, kind: String, col: Color, brake := false,
 	return root
 
 
+## Final colour and text for a kind, from the values the game drew (taxis are yellow, buses show a route).
+static func dress(kind: String, col: Color, bus_col: Color, route: String, logo: String) -> Array:
+	match kind:
+		"taxi": return [TAXI, ""]
+		"bus": return [bus_col, route]
+		"truck": return [col, logo]
+	return [col, ""]
+
+
+## The "it will pull over if you honk" cue: a green light bar on the roof.
+static func mark_honkable(node: Node3D, kind: String, style: RacerStyle) -> void:
+	var roof: float = {"van": 2.15, "truck": 3.3, "bus": 3.2, "taxi": 1.75}.get(kind, 1.5)
+	var bar := MeshInstance3D.new()
+	bar.mesh = RacerGeo.box(Vector3(1.5, 0.22, 0.6))
+	bar.material_override = style.emit(Color(0.2, 1.0, 0.35), 3.0)
+	bar.position = Vector3(0, roof + 0.05, 0.3)
+	node.add_child(bar)
+
+
+## Per-frame animation hook (cars have none; see RacerFish).
+static func animate(_p: Dictionary, _delta: float, _speed: float, _braking: bool) -> void:
+	pass
+
+
 static func _vehicle(b: RacerGeo.Batch, kind: String, col: Color, brake: bool, text: String) -> void:
 	var style := b.style
 	var R := RacerGeo

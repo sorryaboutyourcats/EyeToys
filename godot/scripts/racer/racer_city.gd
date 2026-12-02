@@ -34,6 +34,12 @@ var _features: Array = []        # [s, kind, data]
 func _init(p_track: RacerTrack, p_race_len: float) -> void:
 	track = p_track
 	race_len = p_race_len
+	_plan()
+
+
+## Decide where everything goes (seeded, so it is the same every time).
+## RacerRiver replaces this and the chunk contents.
+func _plan() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11
 	var T := RacerTrack
@@ -46,13 +52,13 @@ func _init(p_track: RacerTrack, p_race_len: float) -> void:
 			if rng.randf() < 0.2:
 				h = rng.randf_range(45.0, 70.0)
 			var gap := 0.0 if rng.randf() < 0.6 else rng.randf_range(2.0, 5.0)
-			if absf(s + d * 0.5 - T.TRAIN_S) > d * 0.5 + 10.0:
+			if absf(s + d * 0.5 - track.jump_s) > d * 0.5 + 10.0:
 				_bld[side].append({"s": s + d * 0.5, "d": d, "w": rng.randf_range(12.0, 20.0), "h": h, "i": i})
 			i += 1
 			s += d + gap
-	var ms: float = T.FORK[1] + 16.0
+	var ms: float = track.fork[1] + 16.0
 	var mi := 3
-	while ms < T.FORK[2] - 16.0:
+	while ms < track.fork[2] - 16.0:
 		var d := rng.randf_range(14.0, 22.0)
 		_median.append({"s": ms + d * 0.5, "d": d, "w": 14.0, "h": rng.randf_range(14.0, 46.0), "i": mi})
 		mi += 1
@@ -64,17 +70,17 @@ func _init(p_track: RacerTrack, p_race_len: float) -> void:
 		[440.0, "gantry", [["HARBOR TUNNEL", "keep left"], ["DOWNTOWN", "2 km"], ["NEON DISTRICT", "exit 7"]]],
 		[1800.0, "gantry", [["STADIUM", "next exit"], ["OLD TOWN", "1 km"], ["AIRPORT", "exit 12"]]],
 		[race_len - 500.0, "gantry", [["RIVERSIDE", "keep left"], ["FINISH", "500 m"], ["NIGHT MARKET", "exit 15"]]],
-		[T.FORK[0] - 170.0, "fork_sign", "ROAD SPLITS  150 m"], [T.FORK[0] - 50.0, "fork_sign", "ROAD SPLITS"],
-		[T.FORK[0] + 26.0, "fork_nose", null],
-		[T.TRAIN_S - 400.0, "train_sign", "400 m"], [T.TRAIN_S - 200.0, "train_sign", "200 m"], [T.TRAIN_S - 70.0, "train_sign", "NOW"],
-		[T.TRAIN_S, "crossing", null],
+		[track.fork[0] - 170.0, "fork_sign", "ROAD SPLITS  150 m"], [track.fork[0] - 50.0, "fork_sign", "ROAD SPLITS"],
+		[track.fork[0] + 26.0, "fork_nose", null],
+		[track.jump_s - 400.0, "train_sign", "400 m"], [track.jump_s - 200.0, "train_sign", "200 m"], [track.jump_s - 70.0, "train_sign", "NOW"],
+		[track.jump_s, "crossing", null],
 		[620.0, "bridge", null], [race_len - 280.0, "bridge", null],
 		[race_len, "finish", null],
 	]
 	var st := 70.0
 	var k := 0
 	while st < track.total:
-		if absf(st - T.TRAIN_S) > 60.0:
+		if absf(st - track.jump_s) > 60.0:
 			_features.append([st, "steam", [0.0, -3.6, 3.6, 12.6, -12.6][k % 5]])
 		k += 1
 		st += 170.0 + (k % 3) * 45.0
@@ -159,7 +165,7 @@ func _strip(st: SurfaceTool, ss: PackedFloat32Array, rows: Array, bake_lamps := 
 			var lat: float = c[0]
 			var y: float = c[1]
 			var u: float = c[2]
-			out.append([track.point(ss[r], lat, y), Vector2(u, ss[r]), Vector2(RacerTrack.split(ss[r]), _lamp_light(ss[r], u) if bake_lamps else 0.0)])
+			out.append([track.point(ss[r], lat, y), Vector2(u, ss[r]), Vector2(track.split(ss[r]), _lamp_light(ss[r], u) if bake_lamps else 0.0)])
 		pts.append(out)
 	for r in ss.size() - 1:
 		var ra: Array = pts[r]
@@ -204,7 +210,7 @@ func _ground(root: Node3D, s0: float, s1: float) -> void:
 		var curb: Array = []
 		var ground: Array = []
 		for sv in ss:
-			var m := T.split(sv)
+			var m := track.split(sv)
 			var k := minf(m, 0.6)      # each branch keeps a 0.6 m shoulder past the centre line
 			has_median = has_median or m > 0.9
 			var row: Array = [[side * (m - k), 0.0, -side * k]]
@@ -221,7 +227,7 @@ func _ground(root: Node3D, s0: float, s1: float) -> void:
 	if has_median:
 		var isl: Array = []
 		for sv in ss:
-			var m := T.split(sv)
+			var m := track.split(sv)
 			var w := maxf(0.0, m - 0.6) if m > 0.9 else 0.0
 			isl.append([[-w, 0.16, -w], [0.0, 0.16, 0.0], [w, 0.16, w]])
 		_strip(mk.call(style.walk()), ss, isl, false)
@@ -378,7 +384,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 	var s := ceilf(s0 / 20.0) * 20.0
 	while s < s1:
 		var n := int(round(s / 20.0))
-		var near_train := absf(s - T.TRAIN_S) < 16.0
+		var near_train := absf(s - track.jump_s) < 16.0
 		for sx: float in [-1.0, 1.0]:
 			if near_train:
 				continue
@@ -388,8 +394,8 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 			else:
 				_tree(b, sx * 12.3, n % 6 == 0)
 		# Fork median: trees and low lights down the middle.
-		var m := T.split(s)
-		if m > 2.5 and (m < T.FORK_M - 0.1 or n % 2 == 0):
+		var m := track.split(s)
+		if m > 2.5 and (m < track.fork_m - 0.1 or n % 2 == 0):
 			b.xf = track.xf(s, 0.0)
 			var has_bld := false
 			for bd in _median:
@@ -413,7 +419,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 		# Parked cars.
 		var pz := s0 + rng.randf_range(2.0, 6.0)
 		while pz < s1 - 3.0:
-			var skip := absf(pz - T.TRAIN_S) < 40.0
+			var skip := absf(pz - track.jump_s) < 40.0
 			for f in _features:
 				if f[1] == "light" and absf(pz - float(f[0])) < 9.0:
 					skip = true
@@ -427,7 +433,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 		# Hydrants, bins, pedestrians.
 		for i in 6:
 			var z := s0 + (i + rng.randf()) * CH / 6.0
-			if absf(z - T.TRAIN_S) < 14.0:
+			if absf(z - track.jump_s) < 14.0:
 				continue
 			b.xf = track.xf(z, sx)
 			var kind := rng.randi() % 3
@@ -441,7 +447,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 				_person(b, Vector3(sx * rng.randf_range(11.4, 13.6), 0.16, -3.6), RacerCars.COLORS[rng.randi() % RacerCars.COLORS.size()])
 	# One bus shelter with a lit ad per chunk, alternating sides.
 	var shs := s0 + 47.0
-	if absf(shs - T.TRAIN_S) > 40.0:
+	if absf(shs - track.jump_s) > 40.0:
 		var sx := 1.0 if ci % 2 == 0 else -1.0
 		b.xf = track.xf(shs, sx) * Transform3D(Basis.IDENTITY, Vector3(sx * 12.2, 0.16, 0))
 		var pole := style.lit(Color(0.16, 0.16, 0.2))
@@ -571,7 +577,7 @@ func _fork_nose(b: RacerGeo.Batch, s: float) -> void:
 	var yellow := style.emit(Color(1.0, 0.8, 0.1), 1.2)
 	for k in 4:
 		var ss := s + k * 9.0
-		var m := RacerTrack.split(ss)
+		var m := track.split(ss)
 		b.xf = track.xf(ss, 0.0)
 		var w := clampf(m * 1.4, 1.2, 3.2)
 		b.box(Vector3(w * 2.0, 1.5, 0.2), Vector3(0, 1.3, 0), yellow)

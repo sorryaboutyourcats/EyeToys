@@ -705,6 +705,13 @@ func _run_autotest() -> void:
 	for g in GAMES:
 		start_game(g)
 		await get_tree().create_timer(2.0).timeout
+		if g.ID == "laneracer":
+			# Also start every other level (the first run used the saved one).
+			for n in range(1, RacerLevel.COUNT + 1):
+				g.set("level_override", n)
+				start_game(g)
+				await get_tree().create_timer(2.0).timeout
+			g.set("level_override", 0)
 		if g.ID == "fireice":
 			game._start_play()
 			await get_tree().create_timer(6.0).timeout
