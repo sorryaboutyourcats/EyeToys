@@ -29,6 +29,7 @@ var flashers: Array = []         # [node A, node B] pairs that blink alternately
 var _bld := [[], []]             # per side: {s, d, w, h, i}
 var _median: Array = []
 var _features: Array = []        # [s, kind, data]
+var obstacles: Array = []        # things to leap over (level 2)
 var pickups: Array = []          # {s0, s1, lane, taken}: stretches that give a speed kick when driven over (level 3)
 
 
@@ -101,6 +102,11 @@ func clear() -> void:
 	chunks.clear()
 	train_cars.clear()
 	flashers.clear()
+
+
+## The level's obstacles ({s, depth, lanes, kind}; level 2). Called once, right after _init.
+func set_obstacles(a: Array) -> void:
+	obstacles = a
 
 
 ## Called every frame with the game (level 3 keeps its mowing up to date here).
@@ -219,9 +225,11 @@ func _ground(root: Node3D, s0: float, s1: float) -> void:
 			var m := track.split(sv)
 			var k := minf(m, 0.6)      # each branch keeps a 0.6 m shoulder past the centre line
 			has_median = has_median or m > 0.9
-			var row: Array = [[side * (m - k), 0.0, -side * k]]
-			for x: float in [2.5, 5.0, 7.5, 10.0]:
-				row.append([side * (x + m), 0.0, side * x])
+			var fx := track.fork_x      # the fork opens along this line (0 = the middle)
+			var row: Array = [[fx - side * k + side * m, 0.0, fx - side * k]]
+			for q: float in [0.25, 0.5, 0.75, 1.0]:
+				var x := fx + (side * 10.0 - fx) * q
+				row.append([x + side * m, 0.0, x])
 			road.append(row)
 			walk.append([[side * (10.0 + m), 0.16, 0.0], [side * (12.3 + m), 0.16, 2.3], [side * (14.6 + m), 0.16, 4.6]])
 			curb.append([[side * (9.82 + m), 0.165, 0.0], [side * (10.05 + m), 0.165, 0.25]])
@@ -235,7 +243,8 @@ func _ground(root: Node3D, s0: float, s1: float) -> void:
 		for sv in ss:
 			var m := track.split(sv)
 			var w := maxf(0.0, m - 0.6) if m > 0.9 else 0.0
-			isl.append([[-w, 0.16, -w], [0.0, 0.16, 0.0], [w, 0.16, w]])
+			var fx := track.fork_x
+			isl.append([[fx - w, 0.16, fx - w], [fx, 0.16, fx], [fx + w, 0.16, fx + w]])
 		_strip(mk.call(style.walk()), ss, isl, false)
 	var mesh := ArrayMesh.new()
 	for mat in tools:

@@ -95,7 +95,8 @@ static func _eyes(b: RacerGeo.Batch, length: float, width: float, height: float)
 
 
 ## The player's koi: white with vermilion patches (kohaku). Returns the same
-## dictionary as RacerCars.player, plus "mat" (its sway is driven by animate()).
+## dictionary as RacerCars.player, plus "mat" (its sway is driven by animate())
+## and "cool" (the material of the leap's recharge ring).
 static func player(style: RacerStyle) -> Dictionary:
 	var root := Node3D.new()
 	var body := Node3D.new()
@@ -134,7 +135,6 @@ static func player(style: RacerStyle) -> Dictionary:
 	sh.position = Vector3(0.45, 0.03, 0.5)
 	sh.material_override = style.lit(Color(0.62, 0.63, 0.67), 0.0)
 	root.add_child(sh)
-	fx.append(sh)
 	for k in 2:
 		var rp := MeshInstance3D.new()
 		rp.mesh = ring
@@ -143,7 +143,19 @@ static func player(style: RacerStyle) -> Dictionary:
 		rp.material_override = style.lit(Color(0.45 + k * 0.14, 0.46 + k * 0.14, 0.52 + k * 0.12), 0.0)
 		root.add_child(rp)
 		fx.append(rp)
-	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": fx, "mat": mat, "phase": 0.0}
+	# The leap's recharge ring, on the water around the koi (the game sets its `fill`).
+	var cool := style.cool_ring()
+	var cq := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(1, 1)
+	cq.mesh = pm
+	cq.scale = Vector3(5.8, 1.0, 8.6)
+	cq.position = Vector3(0, 0.035, 0)
+	cq.material_override = cool
+	cq.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(cq)
+	# "water_fx" stay on the water while the koi is in the air (its shadow shows how high it is).
+	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": fx, "water_fx": [sh, cq], "mat": mat, "phase": 0.0, "cool": cool}
 
 
 ## Called every frame: the body and tail sway faster (and a little wider) the faster the koi swims.
@@ -228,21 +240,6 @@ static func traffic(style: RacerStyle, kind: String, col: Color, brake := false,
 	return root
 
 
-## The "it will move over if you splash" cue: a vermilion ink ring on the water around the fish.
-static func mark_honkable(node: Node3D, kind: String, style: RacerStyle) -> void:
-	var key := "honk_ring"
-	if not RacerGeo._cache.has(key):
-		var t := TorusMesh.new()
-		t.inner_radius = 0.9
-		t.outer_radius = 1.0
-		t.rings = 40
-		t.ring_segments = 4
-		RacerGeo._cache[key] = t
-	var length: float = LENGTH[kind]
-	for k in 2:
-		var ring := MeshInstance3D.new()
-		ring.mesh = RacerGeo._cache[key]
-		ring.scale = Vector3(1.75 + k * 0.4, 0.03, length * 0.56 + k * 0.4)
-		ring.position = Vector3(0, 0.05, 0)
-		ring.material_override = style.emit(VERMILION if k == 0 else VERMILION.lerp(RacerStyle.PAPER, 0.45))
-		node.add_child(ring)
+## Level 2 has no horn any more (the left wink is the leap), so no fish is ever marked.
+static func mark_honkable(_node: Node3D, _kind: String, _style: RacerStyle) -> void:
+	pass

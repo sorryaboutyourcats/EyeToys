@@ -3,7 +3,10 @@ extends RacerCity
 ## chunking and ground ribbons (with the ink style the "road" is the river, the
 ## "sidewalk" the bank, the "curb" the shoreline stroke) and replaces what
 ## stands on it: rocks, pines, reeds and canyon walls instead of buildings, a
-## weir instead of the train crossing, a red bridge at the finish.
+## red bridge at the finish. There is no ramp: the level's obstacles (a weir
+## right across, a fallen log in the three-lane branch of the fork, rock bars
+## in the one-lane branch) are leapt over, and each is marked by two tall
+## vermilion pennants so it reads from far away.
 
 const INK := Color(0.12, 0.12, 0.13)
 const GREY := Color(0.32, 0.32, 0.34)
@@ -13,7 +16,7 @@ const RED := Color(0.8, 0.2, 0.1)
 func _plan() -> void:
 	_features = [
 		[40.0, "banner", "START"],
-		[track.fork[0] - 170.0, "fork_sign", "RIVER PARTS"], [track.fork[0] - 50.0, "fork_sign", "KEEP YOUR SIDE"],
+		[track.fork[0] - 170.0, "fork_sign", "RIVER PARTS:  3 LEFT  ·  1 RIGHT"], [track.fork[0] - 50.0, "fork_sign", "3 LEFT  ·  1 RIGHT"],
 		[track.jump_s - 400.0, "weir_sign", "400"], [track.jump_s - 200.0, "weir_sign", "200"], [track.jump_s - 70.0, "weir_sign", "NOW"],
 		[track.jump_s, "weir", null],
 		[race_len, "bridge", "FINISH"],
@@ -27,6 +30,18 @@ func _plan() -> void:
 
 func set_train_phase(_x: float) -> void:
 	pass
+
+
+func set_obstacles(a: Array) -> void:
+	super(a)
+	for o: Dictionary in a:
+		if o.kind != "weir":
+			_features.append([o.s, "obstacle", o])
+
+
+func set_style(p_style: RacerStyle, p_world: Node3D) -> void:
+	super(p_style, p_world)
+	(style.road() as ShaderMaterial).set_shader_parameter("fork_x", track.fork_x)
 
 
 # ---------------------------------------------------------------- pieces
@@ -106,7 +121,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 		# The island in the fork: rocks at the water's edge, pines down the middle.
 		var m := track.split(s)
 		if m > 1.5:
-			b.xf = track.xf(s, 0.0)
+			b.xf = track.xf(s, 0.0, track.fork_x)
 			for q: float in [-1.0, 1.0]:
 				_rock(b, Vector3(q * maxf(m - 1.3, 0.2), 0.3, rng.randf_range(-2.0, 2.0)), Vector3(rng.randf_range(0.9, 1.7), rng.randf_range(0.6, 1.5), rng.randf_range(1.2, 2.4)), true)
 			if m > 5.0 and rng.randf() < 0.75:
@@ -133,6 +148,7 @@ func _feature(b: RacerGeo.Batch, root: Node3D, s: float, kind: String, data: Var
 		"fork_sign": _fork_sign(b, data)
 		"weir_sign": _weir_sign(b, data)
 		"weir": _weir(b)
+		"obstacle": _obstacle(b, data)
 		"bridge": _arch_bridge(b, data)
 		"torii": _torii(b, "")
 
@@ -164,59 +180,62 @@ func _fork_sign(b: RacerGeo.Batch, text: String) -> void:
 	_arrow(b, Vector3(6.4, 6.45, 0.1), 1.4, 1.0, ink)
 
 
-## The warning before the weir: a banner, dark crosses hanging over lanes 0-2 and a vermilion "LEAP" over lane 3.
+## The warning before the weir: a banner on a gate.
 func _weir_sign(b: RacerGeo.Batch, dist_text: String) -> void:
 	_gate_frame(b, false)
-	_cloth(b, Vector3(-2.2, 6.5, 0.1), Vector2(11.0, 1.7), "WEIR  %s   LEAP: RIGHT LANE" % dist_text, false)
-	var ink := style.lit(INK, 0.0)
-	for lane in 3:
-		var x: float = [-5.4, -1.8, 1.8][lane]
-		for k: float in [-1.0, 1.0]:
-			b.box(Vector3(1.5, 0.26, 0.08), Vector3(x, 4.7, 0.1), ink, Basis(Vector3.BACK, k * PI / 4.0))
-	_cloth(b, Vector3(5.4, 5.9, 0.1), Vector2(3.0, 3.0), "", true)
-	b.label("LEAP", Vector3(5.4, 6.7, 0.16), 0.85, Color(0.95, 0.92, 0.84))
-	_arrow(b, Vector3(5.4, 5.3, 0.16), 1.5, 0.0, style.emit(Color(0.95, 0.92, 0.84)))
+	_cloth(b, Vector3(0, 6.5, 0.1), Vector2(13.0, 1.7), "WEIR  %s   WINK LEFT TO LEAP" % dist_text, false)
 
 
-## The weir. Rocks close lanes 0-2 (the "gate"), a smooth tongue of water in
-## lane 3 rises to throw the koi over the crest.
+## Two tall vermilion pennants, one at each end of an obstacle (local x0..x1).
+func _pennants(b: RacerGeo.Batch, x0: float, x1: float, z: float) -> void:
+	for x: float in [x0, x1]:
+		_post(b, Vector3(x, 0, z), 6.4, 0.1)
+		b.box(Vector3(0.9, 2.4, 0.06), Vector3(x + 0.5, 5.0, z), style.emit(RED))
+
+
+## The weir: rock right across the river, white water tumbling over it. Leap it.
 func _weir(b: RacerGeo.Batch) -> void:
-	var T := RacerTrack
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242
 	var foam := style.emit(Color(0.96, 0.96, 0.94))
 	var stroke := style.lit(Color(0.45, 0.46, 0.5), 0.0)
-	# The first row of rocks: lanes 0-2, GATE metres before the crest.
-	for k in 15:
-		var x := -9.6 + k * 0.92
-		_rock(b, Vector3(x, 0.5, T.GATE + rng.randf_range(-0.5, 0.5)), Vector3(rng.randf_range(0.7, 1.05), rng.randf_range(0.9, 1.9), rng.randf_range(0.8, 1.3)), true)
-		b.box(Vector3(0.5, 0.05, 0.9), Vector3(x + rng.randf_range(-0.3, 0.3), 0.06, T.GATE + 1.6 + rng.randf() * 0.8), foam)
-		for q in 2:
-			b.box(Vector3(0.07, 0.03, rng.randf_range(1.6, 3.4)), Vector3(x + rng.randf_range(-0.4, 0.4), 0.05, T.GATE + 4.2 + q * 1.4), stroke)
-	# The crest: a wall of rock right across, white water tumbling over it.
-	for k in 24:
-		var x := -10.6 + k * 0.92
-		_rock(b, Vector3(x, 0.4, rng.randf_range(-0.6, 0.6)), Vector3(rng.randf_range(0.8, 1.2), rng.randf_range(0.8, 1.5) * (0.6 if x > 3.6 else 1.0), rng.randf_range(0.9, 1.5)), rng.randf() < 0.8)
-		b.box(Vector3(0.6, 0.05, 1.6), Vector3(x, 0.06, -2.2 - rng.randf()), foam)
-	# The tongue: lane 3 only.
-	var rl: float = T.RAMP_START - T.RAMP_END
-	var mid: float = (T.RAMP_START + T.RAMP_END) * 0.5
-	b.add(RacerGeo.loft("ramp", [
-		[-rl * 0.5, RacerGeo.ring(0.0, T.RAMP_H * 0.5, T.RAMP_H, 1.75, 1.75, 1.75)],
-		[rl * 0.5, RacerGeo.ring(0.0, 0.01, 0.03, 1.75, 1.75, 1.75)]]), Transform3D(Basis.IDENTITY, Vector3(5.4, 0, mid)), style.lit(Color(0.74, 0.79, 0.88), 0.0))
-	var slope := Basis(Vector3.RIGHT, atan2(T.RAMP_H, rl))
-	for q in 6:      # flow lines up the tongue
-		b.box(Vector3(0.08, 0.04, rl * 0.96), Vector3(4.0 + q * 0.56, T.RAMP_H * 0.5 + 0.04, mid), style.lit(Color(0.34, 0.4, 0.58), 0.0), slope)
-	for q: float in [-1.0, 1.0]:      # its edges, in vermilion so it reads from far away
-		b.box(Vector3(0.16, 0.1, rl), Vector3(5.4 + q * 1.75, T.RAMP_H * 0.5 + 0.06, mid), style.emit(RED), slope)
-	for k in 4:      # chevrons
-		var f := (k + 0.6) / 4.6
-		for q: float in [-1.0, 1.0]:
-			b.box(Vector3(1.4, 0.05, 0.3), Vector3(5.4 + q * 0.5, T.RAMP_H * f + 0.07, lerpf(T.RAMP_START, T.RAMP_END, f)), style.emit(RED), slope * Basis(Vector3.UP, q * 0.6))
-	# Ripple rings where the koi comes down.
-	for k in 3:
-		b.cyl(1.2 + k * 0.9, 0.03, Vector3(5.4, 0.04 + k * 0.004, -34.0), style.lit(Color(0.5 + k * 0.1, 0.51 + k * 0.1, 0.56 + k * 0.1), 0.0), "y", 16)
-		b.cyl(1.05 + k * 0.9, 0.035, Vector3(5.4, 0.045 + k * 0.004, -34.0), style.road_paint(), "y", 16)
+	for row in 2:
+		var z := 1.6 - row * 2.4
+		for k in 24:
+			var x := -10.6 + k * 0.92
+			_rock(b, Vector3(x, 0.4, z + rng.randf_range(-0.5, 0.5)), Vector3(rng.randf_range(0.8, 1.2), rng.randf_range(0.7, 1.5) * (1.0 if row == 1 else 0.7), rng.randf_range(0.9, 1.4)), rng.randf() < 0.8)
+			if row == 1:
+				b.box(Vector3(0.6, 0.05, 1.6), Vector3(x, 0.06, -3.0 - rng.randf()), foam)
+			else:
+				for q in 2:
+					b.box(Vector3(0.07, 0.03, rng.randf_range(1.6, 3.4)), Vector3(x + rng.randf_range(-0.4, 0.4), 0.05, 4.6 + q * 1.4), stroke)
+	_pennants(b, -10.9, 10.4, 0.5)
+
+
+## An obstacle in one branch of the fork: a fallen log across the three left
+## lanes, or a bar of rocks across the single right lane.
+func _obstacle(b: RacerGeo.Batch, o: Dictionary) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5151 + int(o.s)
+	var right: bool = 3 in o.lanes
+	b.xf = track.xf(float(o.s) + float(o.depth) * 0.5, 1.0 if right else -1.0)
+	var foam := style.emit(Color(0.96, 0.96, 0.94))
+	if o.kind == "log":
+		var bark := style.lit(Color(0.2, 0.17, 0.15), 0.0)
+		b.cyl(0.62, 13.6, Vector3(-3.3, 0.45, 0), bark, "x", 8)
+		for k in 4:      # broken branches
+			b.box(Vector3(0.16, 1.5 + k * 0.3, 0.16), Vector3(-8.0 + k * 3.3, 1.2, 0.1), bark, Basis(Vector3.BACK, 0.5 - k * 0.3) * Basis(Vector3.RIGHT, 0.3))
+		for k in 12:
+			b.box(Vector3(0.7, 0.05, 0.5), Vector3(-9.4 + k * 1.1 + rng.randf_range(-0.2, 0.2), 0.06, -1.0 - rng.randf() * 0.5), foam)
+		_rock(b, Vector3(-9.9, 0.4, 0), Vector3(1.0, 1.3, 1.2), true)
+		_rock(b, Vector3(3.3, 0.4, 0), Vector3(0.8, 1.0, 1.1), true)
+		_pennants(b, -10.3, 3.3, 0.3)
+	else:
+		for k in 8:
+			var x := 3.3 + k * 0.92
+			_rock(b, Vector3(x, 0.4, rng.randf_range(-0.5, 0.5)), Vector3(rng.randf_range(0.8, 1.1), rng.randf_range(0.8, 1.5), rng.randf_range(0.9, 1.4)), rng.randf() < 0.8)
+			b.box(Vector3(0.6, 0.05, 1.3), Vector3(x, 0.06, -1.6 - rng.randf() * 0.6), foam)
+		_pennants(b, 3.0, 10.2, 0.3)
 
 
 ## The finish: a red arched bridge with a banner.

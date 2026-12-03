@@ -20,7 +20,9 @@ extends Node3D
 ##
 ## Levels (scripts/racer/racer_level.gd): the same rules in different worlds.
 ## Level 1 = the city described above. Level 2 = Koi River: a koi in an ink-wash
-## painting, carp and catfish as traffic, a weir as the jump (one look: ink).
+## painting, carp and catfish as traffic (one look: ink). No ramp and no horn
+## there: the left wink is a LEAP (with a cooldown) over logs, rocks and a weir,
+## the fork is 3 lanes + 1, and the koi paints a stroke on the water.
 ## Level 3 = Catnip Meadow: cats pushing mowers through catnip (every mower
 ## leaves a swath), a river as the jump, zoomies patches (one look: meadow).
 ## Pick the level with the Level card on the intro (setting laneracer/level);
@@ -28,6 +30,7 @@ extends Node3D
 ## Desktop: mouse = gaze, Space = brake, S = squint, G = right wink.
 ## Dev: `-- --start=laneracer --racer-auto` drives itself (lane choice only);
 ## add `--racer-level=2` to pick the level without touching the saved setting.
+## `--racer-nojump`: the autopilot never leaps (level 2), to see the obstacle crashes.
 
 const ID := "laneracer"
 const TITLE := "Lane Racer"
@@ -112,6 +115,17 @@ var near_misses := 0
 var perfect_shifts := 0
 var jumps := 0
 var pickups := 0
+## Level 2: no ramp. The level lists obstacles (RacerLevel `obstacles`) and a left
+## wink makes the vehicle leap (RacerLevel `leap`: vy, gravity, cooldown, min_speed, clear, wink_s).
+var has_ramp := true        # the level has the ramp / gate crossing at track.jump_s
+var leap := {}              # empty = left wink is the horn
+var leap_cool := 0.0
+var lwink_fired := false
+var obstacles: Array = []   # {s, depth, lanes, kind, hit, warned}
+var no_jump := false        # dev (--racer-nojump): the autopilot never leaps
+var paint: MeshInstance3D   # the painted trail (looks with a paint_spec)
+var paint_mesh: ImmediateMesh
+var paint_pts: Array = []   # [s, x, pen down], newest first
 var live_traffic := false   # the level's traffic is animated every frame (veh.tick)
 var invuln := 0.0
 var wink_t := 0.0
@@ -182,6 +196,7 @@ func start(p_ctx) -> void:
 	gaze = ctx.gaze
 	center = gaze.head_origin
 	autopilot = "--racer-auto" in OS.get_cmdline_user_args()
+	no_jump = "--racer-nojump" in OS.get_cmdline_user_args()
 	level = current_level()
 	L = RacerLevel.def(level)
 	veh = L.vehicles
@@ -201,9 +216,17 @@ func start(p_ctx) -> void:
 	JUMP_K = jump.get("k", JUMP_K)
 	JUMP_VY = jump.get("vy", JUMP_VY)
 	JUMP_G = jump.get("gravity", JUMP_G)
+	has_ramp = L.get("ramp", true)
+	leap = L.get("leap", {})
+	JUMP_G = leap.get("gravity", JUMP_G)
+	for o: Dictionary in L.get("obstacles", []):
+		var ob := o.duplicate()
+		ob["hit"] = false
+		ob["warned"] = false
+		obstacles.append(ob)
 	live_traffic = L.get("live_traffic", false)
 	manual = L.gears and UI.get_setting("laneracer", "manual", false)
-	horn = UI.get_setting("laneracer", "horn", true)
+	horn = UI.get_setting("laneracer", "horn", true) and L.get("horn", true)
 	trng.seed = L.traffic_seed
 	qrng.seed = L.queue_seed
 	ctx.set_env_props_visible(false)
@@ -219,6 +242,7 @@ func start(p_ctx) -> void:
 
 	track = RacerTrack.new(race_len + 700.0, L.course)
 	city = (L.world as GDScript).new(track, race_len)
+	city.set_obstacles(obstacles)
 	world = Node3D.new()
 	add_child(world)
 	sky_ring = Node3D.new()
@@ -235,6 +259,11 @@ func start(p_ctx) -> void:
 	trail.mesh = trail_mesh
 	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(trail)
+	paint_mesh = ImmediateMesh.new()
+	paint = MeshInstance3D.new()
+	paint.mesh = paint_mesh
+	paint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(paint)
 
 	ctx.set_rig_offset(Vector3(rig_x, RIG_Y, 0))
 	anchor.position = Vector3(rig_x, RIG_Y, 0)
@@ -314,6 +343,7 @@ func _apply_style(id: String) -> void:
 		world.add_child(t.node)
 	picker.material_override = style.ribbon("picker")
 	trail.material_override = style.ribbon("trail")
+	paint.material_override = style.ribbon("paint")
 
 	if fx:
 		fx.queue_free()
@@ -408,6 +438,9 @@ func on_button(button: String, _hand: String) -> bool:
 	if button == "by_button":
 		_cycle_style()      # (does nothing in a level with one look; still not "back to menu")
 		return true
+	if button == "ax_button" and not leap.is_empty() and state == "race":
+		_leap()             # A / X = leap, for players without eyelid data
+		return true
 	return false
 
 
@@ -421,8 +454,8 @@ func _unhandled_input(event: InputEvent) -> void:
 ## True while the median (or the ramp) walls off some lanes.
 func _lane_ok(l: int) -> bool:
 	if airborne or on_ramp:
-		return l == 3
-	if track.split(dist) > 0.05 and (l >= 2) != (car_x > 0.0):
+		return l == 3 if has_ramp else l == lane_target      # a leap finishes the lane change it started in
+	if track.split(dist) > 0.05 and ((LANES[l] as float) > track.fork_x) != (car_x > track.fork_x):
 		return false
 	var d := track.jump_s - dist
 	if ramp_decided and d > -8.0 and l == 3:
@@ -432,8 +465,8 @@ func _lane_ok(l: int) -> bool:
 
 ## Put the world so the car's spot on the track is at (0, 0, CAR_Z), road tangent along -Z.
 func _place_world() -> void:
-	if absf(car_x) > 0.3 or track.split(dist) <= 0.05:
-		fork_side = -1.0 if car_x < 0.0 else 1.0
+	if absf(car_x - track.fork_x) > 0.3 or track.split(dist) <= 0.05:
+		fork_side = -1.0 if car_x < track.fork_x else 1.0
 	var frame := track.xf(dist, fork_side)
 	world.transform = Transform3D(Basis.IDENTITY, Vector3(0, 0, CAR_Z)) * frame.affine_inverse()
 	var yaw := world.transform.basis.get_euler().y
@@ -558,16 +591,17 @@ func _show_intro() -> void:
 	ctx.add_card(anchor, level_card, 0.9, _next_level)
 	level_card.position = UI.place(c, 0.0, -9.0, -9.5, 2.4)
 	intro_cards.append(level_card)
-	var horn_card := GazePanel.new(Vector2(0.62, 0.18), "", 26)
-	var set_horn_text := func():
-		horn_card.set_text(str(L.text.horn_on) if horn else "%s: OFF" % L.text.get("horn_name", "Horn" if level == 1 else "Splash"))
-	set_horn_text.call()
-	ctx.add_card(anchor, horn_card, 0.8, func():
-		horn = not horn
-		UI.set_setting("laneracer", "horn", horn)
-		set_horn_text.call())
-	horn_card.position = UI.place(c, 0.0, 9.0, -9.5, 2.4)
-	intro_cards.append(horn_card)
+	if L.get("horn", true):
+		var horn_card := GazePanel.new(Vector2(0.62, 0.18), "", 26)
+		var set_horn_text := func():
+			horn_card.set_text(str(L.text.horn_on) if horn else "%s: OFF" % L.text.get("horn_name", "Horn" if level == 1 else "Splash"))
+		set_horn_text.call()
+		ctx.add_card(anchor, horn_card, 0.8, func():
+			horn = not horn
+			UI.set_setting("laneracer", "horn", horn)
+			set_horn_text.call())
+		horn_card.position = UI.place(c, 0.0, 9.0, -9.5, 2.4)
+		intro_cards.append(horn_card)
 	for card in intro_cards:
 		card.look_at(anchor.to_global(c), Vector3.UP, true)
 
@@ -619,11 +653,35 @@ func _eyes() -> void:
 	honk_cool = maxf(0.0, honk_cool - get_process_delta_time())
 	if op.x < 0.3 and op.y > 0.7:
 		lwink_t += get_process_delta_time()
-		if lwink_t > 0.07 and honk_cool <= 0.0 and horn and state == "race":
+		if not leap.is_empty():
+			# Level 2: the left wink is the leap (once per wink).
+			if lwink_t > float(leap.get("wink_s", 0.1)) and not lwink_fired and state == "race":
+				lwink_fired = true
+				_leap()
+		elif lwink_t > 0.07 and honk_cool <= 0.0 and horn and state == "race":
 			honk_cool = HONK_COOL
 			_honk()
 	else:
 		lwink_t = 0.0
+		lwink_fired = false
+
+
+## Leap (level 2): a big jump that carries the koi over an obstacle (or a slow fish). It needs `cooldown` seconds to recharge.
+func _leap() -> void:
+	if airborne or state != "race":
+		return
+	if leap_cool > 0.0:
+		_msg(L.text.get("leap_wait", "NOT YET"), 0.5, Color(0.75, 0.75, 0.8))
+		ctx.sfx.play("tick")
+		return
+	airborne = true
+	jumps += 1
+	leap_cool = leap.cooldown
+	speed = maxf(speed, leap.min_speed)
+	car_vy = leap.vy
+	_msg(L.text.get("jump", "LEAP!"), 0.8, Color(0.4, 1.0, 0.5))
+	_snd("jump")
+	print("[racer] leap #%d at %.0f m, %.0f km/h" % [jumps, dist, speed * 3.6])
 
 
 ## Honk: the green-light (honkable) cars ahead in our lane, or the lane we are
@@ -646,8 +704,8 @@ func _honk() -> void:
 		var opts := []
 		for dl in [-1, 1]:
 			var nl: int = t.lane + dl
-			var into_ramp: bool = nl == 3 and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
-			if nl >= 0 and nl < 4 and nl != lane_target and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and (nl >= 2) != (t.lane >= 2)):
+			var into_ramp: bool = has_ramp and nl == 3 and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
+			if nl >= 0 and nl < 4 and nl != lane_target and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and _other_branch(nl, t.lane)):
 				opts.append(nl)
 		if opts.is_empty():
 			continue
@@ -689,7 +747,8 @@ func _gaze_lane() -> int:
 	var m := track.split(sl.x)
 	var x := sl.y
 	if m > 0.05:      # fold the two branches back into lane space
-		x = minf(x + m, -0.01) if x < 0.0 else maxf(x - m, 0.01)
+		var fx := track.fork_x
+		x = (minf(x - fx + m, -0.01) if x < fx else maxf(x - fx - m, 0.01)) + fx
 	var best := -1
 	for i in LANES.size():
 		if _lane_ok(i) and (best < 0 or absf(x - LANES[i]) < absf(x - LANES[best])):
@@ -721,7 +780,7 @@ func _auto_lane() -> int:
 			if absf(t.x - LANES[i]) < 2.7 or (t.target >= 0 and t.target == i):
 				ttc[i] = minf(ttc[i], v)
 	var d_train := track.jump_s - dist
-	var want_ramp := d_train > 0.0 and d_train < 600.0
+	var want_ramp := has_ramp and d_train > 0.0 and d_train < 600.0
 	auto_brake = false
 	auto_lift = false
 	if not want_ramp and ttc[cur] > 4.0:
@@ -809,6 +868,9 @@ func tick(delta: float) -> void:
 	top_speed = maxf(top_speed, speed)
 	_steer(delta)
 	_train(delta)
+	if not obstacles.is_empty():
+		_obstacles(delta)
+	leap_cool = maxf(0.0, leap_cool - delta)
 	_place_world()
 	_update_traffic(delta)
 	_update_car_visuals(delta)
@@ -948,7 +1010,7 @@ func _draw_picker(delta: float) -> void:
 
 ## A flat strip on the road along the track, from s0 to s1, centred on lane-space x.
 func _road_strip(s0: float, s1: float, x: float, hw: float, c0: Color, c1: Color, steps: int) -> void:
-	var side := signf(x)
+	var side := track.side_of(x)
 	var pl := Vector3.ZERO
 	var pr := Vector3.ZERO
 	var pc := c0
@@ -1014,7 +1076,7 @@ func _draw_trail(delta: float) -> void:
 			var px: float = p[2]
 			var age := clampf((trail_clock - (p[0] as float)) / age_total, 0.0, 1.0)
 			var y: float = height if flat else (p[3] as float) + height
-			pts.append((world.transform * track.xf(p[1], signf(px), px + sx * (1.0 + spread * age), y)).origin)
+			pts.append((world.transform * track.xf(p[1], track.side_of(px), px + sx * (1.0 + spread * age), y)).origin)
 		var prev_l := Vector3.ZERO
 		var prev_r := Vector3.ZERO
 		var prev_c := Color()
@@ -1038,6 +1100,52 @@ func _draw_trail(delta: float) -> void:
 	trail_mesh.surface_end()
 
 
+## The painted trail (ink look): a brush stroke left on the water wherever the
+## koi has swum, lane changes included, lifted while it leaps. It is kept in
+## track coordinates for `len` metres behind and fades over the last `fade`.
+func _draw_paint() -> void:
+	var spec := style.paint_spec()
+	paint_mesh.clear_surfaces()
+	if spec.is_empty():
+		return
+	var tail_s := dist - 2.6
+	var down := not airborne and car_y < 0.3 and state != "intro"
+	var step: float = spec.step
+	if paint_pts.size() < 2 or absf((paint_pts[1][0] as float) - tail_s) > step or absf((paint_pts[1][1] as float) - car_x) > step * 0.25 or paint_pts[1][2] != down:
+		paint_pts.push_front([tail_s, car_x, down])
+	else:
+		paint_pts[0] = [tail_s, car_x, down]
+	var keep: float = spec.len
+	while paint_pts.size() > 2 and tail_s - (paint_pts[-2][0] as float) > keep:
+		paint_pts.pop_back()
+	if paint_pts.size() < 2:
+		return
+	var col: Color = spec.color
+	var fade: float = spec.fade
+	var w: float = spec.w
+	var prev: Array = []
+	var any := false
+	paint_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for p: Array in paint_pts:
+		var s: float = p[0]
+		var x: float = p[1]
+		var f := world.transform * track.xf(s, track.side_of(x), x, spec.y)
+		# The brush swells and thins along the stroke; a thin dry streak runs beside it.
+		var ww := w * (0.8 + 0.3 * sin(s * 0.9) + 0.14 * sin(s * 3.7 + 1.0))
+		var c := Color(col, col.a * clampf((keep - (tail_s - s)) / fade, 0.0, 1.0) * clampf((tail_s - s + 0.3) / 1.5, 0.0, 1.0))
+		var cur := [f * Vector3(-ww, 0, 0), f * Vector3(ww, 0, 0), f * Vector3(ww + 0.16, 0, 0), f * Vector3(ww + 0.23 + 0.05 * sin(s * 2.3), 0, 0), c, p[2]]
+		if not prev.is_empty() and cur[5] and prev[5]:
+			_quad(paint_mesh, prev[0], prev[1], cur[1], cur[0], prev[4], prev[4], c, c)
+			var c2 := Color(c, c.a * 0.55)
+			var p2 := Color(prev[4] as Color, (prev[4] as Color).a * 0.55)
+			_quad(paint_mesh, prev[2], prev[3], cur[3], cur[2], p2, p2, c2, c2)
+			any = true
+		prev = cur
+	if not any:      # (an empty surface is an error)
+		_quad(paint_mesh, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, _CLEAR, _CLEAR, _CLEAR, _CLEAR)
+	paint_mesh.surface_end()
+
+
 # ---------------------------------------------------------------- train crossing
 
 ## Ramp, jump, gate and the warning sounds. `d` = metres from the car to the rails.
@@ -1052,7 +1160,7 @@ func _train(delta: float) -> void:
 			pair[0].visible = flash
 			pair[1].visible = not flash
 
-	if state == "race" and d < 430.0 and d > -30.0:
+	if has_ramp and state == "race" and d < 430.0 and d > -30.0:
 		bell_t -= delta
 		if bell_t <= 0.0:
 			bell_t = L.get("bell_every", 0.42 if level == 1 else 1.1)      # a crossing bell rings fast; a temple bell tolls
@@ -1065,7 +1173,7 @@ func _train(delta: float) -> void:
 			horn_stage = 2
 			_snd("horn")
 
-	if not ramp_decided and d <= T.RAMP_START and d > T.RAMP_END:
+	if has_ramp and not ramp_decided and d <= T.RAMP_START and d > T.RAMP_END:
 		ramp_decided = true
 		on_ramp = absf(car_x - LANES[3]) < 1.6
 		if on_ramp:
@@ -1089,9 +1197,10 @@ func _train(delta: float) -> void:
 			car_y = 0.0
 			airborne = false
 			land_t = 0.0
-			speed += 2.0
 			_snd("land")
-			_msg("NICE AIR!", 0.9, Color(0.4, 0.9, 1.0))
+			if has_ramp:       # (a leap you can make any time earns no speed)
+				speed += 2.0
+				_msg("NICE AIR!", 0.9, Color(0.4, 0.9, 1.0))
 	elif ramp_decided and not gate_hit and state == "race" and d < T.GATE + 2.4 and d > 0.0:
 		# Any other lane: straight into the gate.
 		gate_hit = true
@@ -1178,11 +1287,11 @@ func _spawn_row(row: float) -> void:
 	for i in 3:
 		cars.append([rng.randf(), rng.randf_range(-12.0, 12.0), rng.randf_range(20.0, 33.0), rng.randf(), rng.randf_range(-170.0, -70.0), rng.randf()])
 	# Keep the run-up to the train clear: nothing near the crossing, nothing in the ramp lane.
-	if s > track.jump_s - 340.0 and s < track.jump_s + 160.0:
+	if has_ramp and s > track.jump_s - 340.0 and s < track.jump_s + 160.0:
 		return
 	var lanes := [0, 1, 2, 3]
 	# Nothing spawns in the ramp lane well before the crossing (spawns drift forward before we reach them).
-	var ramp_run := s > track.jump_s - RAMP_EVAC and s < track.jump_s
+	var ramp_run := has_ramp and s > track.jump_s - RAMP_EVAC and s < track.jump_s
 	if ramp_run:
 		lanes = [0, 1, 2]
 		n = mini(n, 2)
@@ -1190,6 +1299,8 @@ func _spawn_row(row: float) -> void:
 	if s > track.fork[0] - 220.0 and s < track.fork[3] + 40.0:
 		# In the fork each branch has only two lanes: never block both in one row.
 		lanes = [fork_l, 2 if ramp_run else fork_r]
+		if track.fork_x != 0.0:
+			lanes = [fork_l, 2]      # an uneven fork (three lanes + one): the single lane stays free of traffic
 		if rng.randf() < 0.5:
 			lanes.reverse()
 		n = mini(n, 2)
@@ -1201,11 +1312,76 @@ func _spawn_row(row: float) -> void:
 			if r < float(kd[0]):
 				kind = kd[1]
 				break
-		var t := _add_traffic(kind, lanes[i], z0 + c[1], c[2], rng, false, c[5] < HONKABLE)
+		var t := _add_traffic(kind, lanes[i], z0 + c[1], c[2], rng, false, c[5] < HONKABLE and L.get("horn", true))
 		if autopilot:
 			print("[racer] row %.1f: %s lane %d at s %.1f, %.1f m/s %s%s" % [row, kind, lanes[i], s + c[1], c[2], t.col.to_html(), " honkable" if t.honkable else ""])
 		if p > 0.25 and c[3] < 0.25:
 			t.change_at = c[4]
+
+
+## True if two lanes are in different branches of the fork.
+func _other_branch(a: int, b: int) -> bool:
+	return ((LANES[a] as float) > track.fork_x) != ((LANES[b] as float) > track.fork_x)
+
+
+## Level 2: traffic leaps the obstacles too. Nothing random at run time: each fish takes off at a
+## distance fixed by its speed and by `roll`, a number drawn when it was spawned.
+func _fish_leap(t: Dictionary, s: float, delta: float) -> void:
+	if t.y > 0.0:
+		t.vy -= JUMP_G * delta
+		t.y += t.vy * delta
+		if t.y <= 0.0:
+			t.y = 0.0
+			t.vy = 0.0
+		return
+	var lane := 0
+	for i in LANES.size():
+		if absf(t.x - LANES[i]) < absf(t.x - LANES[lane]):
+			lane = i
+	var air: float = 2.0 * float(leap.vy) / JUMP_G
+	for o: Dictionary in obstacles:
+		var d: float = float(o.s) - s
+		if d > 0.0 and (lane in o.lanes) and d <= clampf(t.speed, 8.0, 45.0) * air * (0.32 + 0.14 * float(t.roll)) + float(t.len) * 0.5:
+			t.vy = leap.vy
+			t.y = 0.01
+			if autopilot:
+				print("[racer] fish leap: %s lane %d at s %.1f (%.1f m before the %s), %.1f m/s" % [t.kind, lane, s, d, o.kind, t.speed])
+			return
+
+
+## Level 2: warnings before the obstacles in our branch, the autopilot's leaps, and the crash if we swim into one.
+func _obstacles(_delta: float) -> void:
+	var lane := 0
+	for i in LANES.size():
+		if absf(car_x - LANES[i]) < absf(car_x - LANES[lane]):
+			lane = i
+	var air: float = 2.0 * float(leap.vy) / JUMP_G
+	for o: Dictionary in obstacles:
+		if not (lane in o.lanes):
+			continue
+		var d: float = float(o.s) - dist
+		if state != "race" or d > 320.0 or d < -float(o.depth) - 12.0:
+			continue
+		bell_t -= _delta
+		if bell_t <= 0.0:
+			bell_t = L.get("bell_every", 1.1)
+			_snd("bell")
+		if not o.warned and d > 0.0:
+			o.warned = true
+			_snd("horn")
+			_msg(str(L.text.warn) % str(o.kind).to_upper(), 2.0, Color(1.0, 0.85, 0.3))
+		# The koi is about 6 m long: nose 2.6 m ahead of its middle, tail 3 m behind.
+		if autopilot and not no_jump and not airborne and leap_cool <= 0.0 and d > 2.6 and d - 2.6 <= maxf(speed, leap.min_speed) * air * 0.38:
+			_leap()
+		if not o.hit and dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth) and car_y < float(leap.clear):
+			o.hit = true
+			crashes += 1
+			invuln = 2.6
+			speed = minf(speed, 7.0)
+			crash_flash = 1.5
+			_msg(str(L.text.gate) % str(o.kind).to_upper(), 2.0, Color(1, 0.3, 0.2))
+			_snd("bad")
+			print("[racer] crash #%d: %s at %.0f m (y %.2f)" % [crashes, o.kind, dist, car_y])
 
 
 func _lane_free(lane: int, z: float, ignore: Dictionary) -> bool:
@@ -1220,7 +1396,7 @@ func _update_traffic(delta: float) -> void:
 	while state == "race" and dist >= next_row and next_row < race_len - 250.0:
 		_spawn_row(next_row)
 	# Cars waiting at the crossing gate (lanes 0-2), brake lights on.
-	if not queue_spawned and dist > track.jump_s - 430.0 and dist < track.jump_s:
+	if has_ramp and not queue_spawned and dist > track.jump_s - 430.0 and dist < track.jump_s:
 		queue_spawned = true
 		for lane in 3:
 			var back: float = T.GATE + 4.0
@@ -1242,8 +1418,8 @@ func _update_traffic(delta: float) -> void:
 		else:
 			# The ramp lane stays clear for the whole run-up: anything in it (or heading
 			# into it) moves over to lane 2, or quietly disappears if it is far off in the fog.
-			var in_run: bool = s > track.jump_s - RAMP_CLEAR and s < track.jump_s + 40.0
-			var evac: bool = s > track.jump_s - RAMP_EVAC and s < track.jump_s + 40.0
+			var in_run: bool = has_ramp and s > track.jump_s - RAMP_CLEAR and s < track.jump_s + 40.0
+			var evac: bool = has_ramp and s > track.jump_s - RAMP_EVAC and s < track.jump_s + 40.0
 			if evac and t.speed > 0.0 and (t.lane == 3 or t.target == 3) and t.target != 2:
 				var cuts_us: bool = absf(car_x - LANES[2]) < 2.6 and t.z > CAR_Z - 45.0
 				if _lane_free(2, t.z, t) and not cuts_us:
@@ -1252,10 +1428,12 @@ func _update_traffic(delta: float) -> void:
 				elif t.z < -180.0:
 					t.z = 100.0        # past the removal line below
 			# Moving traffic never runs the crossing: it slows to a stop behind the queue (lanes 0-2).
-			var at_gate: bool = s < track.jump_s and s > track.jump_s - T.GATE - 60.0
+			var at_gate: bool = has_ramp and s < track.jump_s and s > track.jump_s - T.GATE - 60.0
 			if t.speed > 0.0 and at_gate:
 				t.speed = move_toward(t.speed, 0.0, 22.0 * delta)
 			_stop_short(t, delta, at_gate)
+			if not leap.is_empty():
+				_fish_leap(t, s, delta)
 			node = t.node          # (brake lights may have rebuilt it)
 			t.z += (speed - t.speed) * delta
 			if autopilot and in_run and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and t.x > 3.7 and t.speed > 0.0:
@@ -1266,8 +1444,8 @@ func _update_traffic(delta: float) -> void:
 				var in_fork: bool = s > track.fork[0] - 140.0 and s < track.fork[3]
 				for dl in [-1, 1]:
 					var nl: int = t.lane + dl
-					var into_ramp: bool = nl == 3 and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
-					if nl >= 0 and nl < 4 and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and (nl >= 2) != (t.lane >= 2)):
+					var into_ramp: bool = has_ramp and nl == 3 and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
+					if nl >= 0 and nl < 4 and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and _other_branch(nl, t.lane)):
 						opts.append(nl)
 				t.change_at = 1e9
 				if not opts.is_empty():
@@ -1290,7 +1468,7 @@ func _update_traffic(delta: float) -> void:
 			var dz: float = t.z - CAR_Z
 			var reach: float = (t.len + 4.4) * 0.5
 			# A car mostly behind us never crashes into us: it stopped short (see _stop_short).
-			if state == "race" and invuln <= 0.0 and not airborne and car_y < 0.8 and absf(dz) < reach and dz < reach * 0.35 and absf(t.x - car_x) < 1.9:
+			if state == "race" and invuln <= 0.0 and not airborne and car_y < 0.8 and t.y < 0.8 and absf(dz) < reach and dz < reach * 0.35 and absf(t.x - car_x) < 1.9:
 				_crash(t)
 			elif not t.passed and dz > reach:
 				t.passed = true
@@ -1302,7 +1480,9 @@ func _update_traffic(delta: float) -> void:
 					ctx.sfx.play("blink")
 		# Place on the (curved, maybe forked) road.
 		s = _s_at(t.z)
-		node.transform = track.xf(s, signf(t.x), t.x, t.y) * Transform3D(Basis(Vector3.UP, t.rot), Vector3.ZERO)
+		node.transform = track.xf(s, track.side_of(t.x), t.x, t.y) * Transform3D(Basis(Vector3.UP, t.rot), Vector3.ZERO)
+		if t.y > 0.0 and not t.knocked:      # leaping (level 2): nose up, then down
+			node.transform = node.transform * Transform3D(Basis(Vector3.RIGHT, clampf(t.vy * 0.03, -0.4, 0.4)), Vector3.ZERO)
 		var mir: MeshInstance3D = node.get_meta("mirror") if node.has_meta("mirror") else null
 		if mir:
 			mir.position.y = -2.0 * t.y
@@ -1359,6 +1539,9 @@ func _update_car_visuals(delta: float) -> void:
 	car.position = Vector3(car_x, car_y, CAR_Z)
 	veh.animate(car_p, delta, speed, braking)
 	_draw_trail(delta)
+	_draw_paint()
+	if car_p.has("cool") and not leap.is_empty():      # the leap's recharge ring
+		(car_p.cool as ShaderMaterial).set_shader_parameter("fill", 1.0 - leap_cool / float(leap.cooldown))
 	var pitch := 0.0
 	if on_ramp:
 		pitch = atan2(RacerTrack.RAMP_H, RacerTrack.RAMP_START - RacerTrack.RAMP_END)
@@ -1382,6 +1565,8 @@ func _update_car_visuals(delta: float) -> void:
 		var gi: MeshInstance3D = g
 		gi.position.y = 0.03 - car_y
 		gi.visible = car_y < 1.2
+	for g: Node3D in car_p.get("water_fx", []):      # (level 2) these never leave the water
+		g.position.y = 0.03 - car_y
 
 
 func _finish() -> void:
@@ -1482,7 +1667,7 @@ func _submit(who: String) -> void:
 	var detail := "top %d km/h · %d near misses%s%s%s%s" % [roundi(top_speed * 3.6 * float(L.speed_scale)), near_misses,
 		(" · %d perfect shifts" % perfect_shifts) if manual else "",
 		(" · %d %s" % [pickups, L.text.get("pickups", "boosts")]) if pickups > 0 else "",
-		(" · %s" % L.text.jumped) if jumps > 0 else "",
+		((" · %d %s" % [jumps, L.text.jumps]) if L.text.has("jumps") else (" · %s" % L.text.jumped)) if jumps > 0 else "",
 		(" · %d %s%s" % [honks, L.text.honks, "" if honks == 1 else ("es" if level == 2 else "s")]) if horn and honks > 0 else ""]
 	ctx.finish_game(roundi(tot * 10.0), detail, {"headline": "LANE RACER  ·  LEVEL %d: %s\n%s" % [level, str(L.name).to_upper(), headline],
 		"is_best": rank == 1, "board": RacerBoard.text(level, id)})

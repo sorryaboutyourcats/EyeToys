@@ -350,6 +350,7 @@ const INK_WATER := """
 shader_type spatial;
 render_mode unshaded;
 """ + INK_LIB + """
+uniform float fork_x = 0.0;      // the lane line the fork opens along (lane-space x)
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
@@ -360,8 +361,8 @@ void fragment() {
 	float aa = fwidth(x) * 1.3 + 0.0001;
 	vec3 col = vec3(0.95, 0.97, 1.0);
 	for (int i = -1; i <= 1; i++) {
-		if (i == 0 && split > 0.3) continue;
 		float fi = float(i);
+		if (abs(fi * 3.6 - fork_x) < 0.1 && split > 0.3) continue;
 		// One brush stroke per 17 m: it starts fat and wet, wanders, thins and runs dry.
 		float u = fract(s / 17.0 + fi * 0.31) / 0.74;
 		float lx = fi * 3.6 + 0.22 * (vnoise(vec2(s * 0.22, fi * 5.0)) - 0.5) + 0.05 * (vnoise(vec2(s * 2.3, fi)) - 0.5);
@@ -378,7 +379,7 @@ void fragment() {
 	col = mix(col, vec3(0.45, 0.46, 0.5), (1.0 - smoothstep(ew * 0.5, ew, abs(abs(x) - 7.35))) * 0.5 * (0.05 / ew));
 	if (split > 0.3) {
 		float iw = max(0.16, aa);
-		col = mix(col, vec3(0.12), (1.0 - smoothstep(iw * 0.5, iw, abs(abs(x) - 0.3))) * (0.16 / iw));
+		col = mix(col, vec3(0.12), (1.0 - smoothstep(iw * 0.5, iw, abs(abs(x - fork_x) - 0.3))) * (0.16 / iw));
 	}
 	// A darker wash in the shallows along each bank.
 	col *= mix(1.0, 0.86, smoothstep(8.2, 9.9, abs(x)) * (0.6 + 0.4 * vnoise(vec2(s * 0.2, x))));
@@ -390,6 +391,28 @@ void fragment() {
 		col = mix(col, vec3(0.6, 0.62, 0.66), (1.0 - smoothstep(0.012, 0.03, d)) * 0.55 * (1.0 - smoothstep(40.0, 110.0, dist)));
 	}
 	ALBEDO = mist(paper_at(wp, dist) * col, dist, 1.0);
+}
+"""
+
+## The leap's recharge ring on the water around the koi (a flat quad, UV 0..1):
+## a faint guide ring that an indigo stroke fills as the leap recharges; all
+## vermilion when it is ready.
+const INK_COOL := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+uniform float fill = 1.0;
+uniform vec3 ink : source_color = vec3(0.16, 0.22, 0.55);
+uniform vec3 ready : source_color = vec3(0.82, 0.2, 0.1);
+void fragment() {
+	vec2 p = (UV - 0.5) * 2.0;
+	float r = length(p);
+	float a = fract(atan(p.x, p.y) / 6.28318 + 0.5);      // 0 at the nose, clockwise
+	bool full = fill >= 0.999;
+	float w = full ? 0.055 : 0.05;
+	float ring = 1.0 - smoothstep(w * 0.55, w, abs(r - 0.9));
+	float on = full ? 1.0 : step(a, fill);
+	ALBEDO = full ? ready : ink;
+	ALPHA = ring * mix(0.2, full ? 0.7 : 0.92, on);
 }
 """
 

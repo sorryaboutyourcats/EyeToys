@@ -4,11 +4,11 @@ extends RefCounted
 ## says which course, world, vehicles, sounds and words to use.
 ##
 ##   1  City       cars at night (looks: cel / ps1 / rain), train crossing
-##   2  Koi River  a koi in an ink-wash painting (one look: ink), a weir
+##   2  Koi River  a koi in an ink-wash painting (one look: ink); it leaps logs, rocks and a weir
 ##   3  Catnip     cats pushing mowers through catnip (one look: meadow), a river
 ##
 ## Fields:
-##   course      {curves, fork, fork_m, jump_s} for RacerTrack (empty = level 1's)
+##   course      {curves, fork, fork_m, fork_x, jump_s} for RacerTrack (empty = level 1's)
 ##   race_len    metres; traffic_seed / queue_seed make the traffic identical every run
 ##   world       script with RacerCity's interface (set_style, update, build_skyline, ...)
 ##   vehicles    script with RacerCars' interface (player, traffic, mark_honkable, LENGTH, COLORS, ...)
@@ -25,6 +25,10 @@ extends RefCounted
 ##   palette     colours and numbers of the look (see RacerStyle.MEADOW for the keys)
 ##               pick_frame (true: pads are full frames)
 ##   jump        {k, vy, gravity}: upward take-off speed = forward speed x k, within vy (Vector2 min, max)
+##   ramp        false = no ramp / gate at jump_s; `obstacles` ([{s, depth, lanes, kind}]) are leapt over instead
+##   leap        {vy, gravity, cooldown, min_speed, clear, wink_s}: the left wink is a leap, not the horn
+##   horn        false = no horn, no honkable traffic
+##   board       leaderboard key (default "level<N>")
 ##   live_traffic  true = the game calls vehicles.tick() for every traffic vehicle each frame
 ##   bell_every  seconds between warning bells before the jump
 
@@ -59,9 +63,10 @@ const DEFS := {
 		"course": {
 			"curves": [[240.0, 560.0, -0.0020], [620.0, 900.0, 0.0020], [1380.0, 1700.0, 0.0012],
 				[1760.0, 2060.0, -0.0020], [2100.0, 2360.0, 0.0018], [2760.0, 3040.0, 0.0020], [3080.0, 3240.0, -0.0014]],
-			"fork": [960.0, 1130.0, 1330.0, 1500.0],
+			"fork": [960.0, 1130.0, 1530.0, 1700.0],
 			"fork_m": 12.0,
-			"jump_s": 2560.0,
+			"fork_x": 3.6,          # the river parts between lanes 2 and 3: three lanes left, one right
+			"jump_s": 2560.0,       # (the weir; only the signs use it here)
 		},
 		"race_len": 3400.0,
 		"traffic_seed": 3003,
@@ -75,11 +80,27 @@ const DEFS := {
 		"kind_default": "carp",
 		"queue": ["carp", "small", "gold", "turtle"],
 		"speed_scale": 0.25,
+		"board": "level2b",         # the rules changed (leap instead of ramp): a fresh leaderboard
+		"ramp": false,
+		"horn": false,              # the left wink is the leap here
+		# The leap: up at `vy` m/s under `gravity` (about 2.9 m high, 1.05 s in the air: 63 m at 60 m/s; it stays
+		# below the player's eyes, 3.8 m up, so the koi is seen from above all the way), then
+		# `cooldown` seconds (from take-off) before the next. `clear` = how high the koi must be over an
+		# obstacle, `min_speed` = a leap always carries at least this fast, `wink_s` = how long the left eye must stay shut.
+		"leap": {"vy": 11.0, "gravity": 21.0, "cooldown": 2.8, "min_speed": 18.0, "clear": 1.0, "wink_s": 0.1},
+		# Things to leap over: `depth` metres from `s`, across these lanes. In the fork the left branch
+		# (lanes 0-2, with traffic) has one log; the right branch (lane 3, no traffic) has two rock bars.
+		"obstacles": [
+			{"s": 1180.0, "depth": 2.6, "lanes": [3], "kind": "rocks"},
+			{"s": 1340.0, "depth": 2.6, "lanes": [0, 1, 2], "kind": "log"},
+			{"s": 1490.0, "depth": 2.6, "lanes": [3], "kind": "rocks"},
+			{"s": 2557.0, "depth": 5.0, "lanes": [0, 1, 2, 3], "kind": "weir"},
+		],
 		"sound": {"engine": "water", "bell": "temple", "horn": "gong", "honk": "bloop", "jump": "leap", "land": "splash", "bad": "thud"},
 		"text": {
-			"intro": "Eyes open = swim.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the koi to move into it.\nThe river parts around an island, then a weir: LEAP from the right lane.",
-			"warn": "WEIR!  LEAP: RIGHT LANE", "gate": "ROCKS!  LEAP = RIGHT LANE", "honk": "BLOOP!",
-			"jumped": "leapt the weir", "horn_on": "Splash: ON (wink LEFT eye)\nred-ring fish move over", "honks": "splash",
+			"intro": "Eyes open = swim.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the koi to move into it.\nWINK your LEFT eye to LEAP over logs, rocks and the weir (desktop: H, controller: A / X).\nThe leap needs a moment to recharge: the ring around the koi turns red when it is ready.",
+			"warn": "%s AHEAD:  WINK LEFT TO LEAP", "gate": "%s!  WINK LEFT TO LEAP", "honk": "BLOOP!", "jump": "LEAP!", "leap_wait": "NOT YET",
+			"jumped": "leapt", "jumps": "leaps", "horn_on": "", "honks": "splash",
 		},
 	},
 	3: {

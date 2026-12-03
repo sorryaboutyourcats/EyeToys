@@ -20,7 +20,7 @@ func _ready() -> void:
 	gen.mix_rate = RATE
 	gen.buffer_length = 0.1
 	stream = gen
-	volume_db = -8.0
+	volume_db = -17.0
 	play()
 	_pb = get_stream_playback()
 
@@ -30,9 +30,9 @@ func _process(_delta: float) -> void:
 		return
 	var n := _pb.get_frames_available()
 	var k := clampf((rpm - 1000.0) / 8000.0, 0.0, 1.0)      # 0 drifting .. 1 flat out
-	var beat_hz := 1.2 + 4.5 * k                               # tail beats speed up
-	var cutoff := 0.02 + 0.10 * k + 0.03 * throttle            # faster = brighter rush
-	var gain := (0.10 + 0.34 * k) * level
+	var beat_hz := 1.0 + 1.1 * k                               # tail beats quicken only a little
+	var cutoff := 0.02 + 0.03 * k + 0.008 * throttle           # faster = a slightly brighter rush (water, not an engine)
+	var gain := (0.11 + 0.09 * k) * level
 	for i in n:
 		_beat = fmod(_beat + beat_hz / RATE, 1.0)
 		_wob = fmod(_wob + 0.31 / RATE, 1.0)

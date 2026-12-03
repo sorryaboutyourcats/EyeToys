@@ -18,11 +18,17 @@ static func fmt(t: float) -> String:
 	return "%d:%04.1f" % [int(t) / 60, fmod(t, 60.0)]
 
 
+## The section a level's runs are stored under. A level whose rules changed gets
+## a new key (RacerLevel `board`), so old times do not mix with new ones.
+static func key(level: int) -> String:
+	return RacerLevel.def(level).get("board", "level%d" % level)
+
+
 static func entries(level: int) -> Array:
 	var cf := ConfigFile.new()
 	if cf.load(FILE) != OK:
 		return []
-	var a: Array = cf.get_value("level%d" % level, "entries", [])
+	var a: Array = cf.get_value(key(level), "entries", [])
 	return a
 
 
@@ -55,7 +61,7 @@ static func add(level: int, entry: Dictionary) -> int:
 		a.resize(KEEP)
 	var cf := ConfigFile.new()
 	cf.load(FILE)
-	cf.set_value("level%d" % level, "entries", a)
+	cf.set_value(key(level), "entries", a)
 	cf.save(FILE)
 	return rank if rank <= KEEP else 0
 
@@ -81,7 +87,7 @@ static func text(level: int, highlight_id := "") -> String:
 				lines.append("…")
 				lines.append(_row(i + 1, a[i], true))
 	lines.append("")
-	lines.append("M = manual gears   H = horn on" if level == 1 else ("H = splash on" if level == 2 else "H = bell on"))
+	lines.append("M = manual gears   H = horn on" if level == 1 else ("" if level == 2 else "H = bell on"))
 	return "\n".join(lines)
 
 

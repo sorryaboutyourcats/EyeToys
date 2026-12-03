@@ -427,6 +427,19 @@ func trail_spec() -> Dictionary:
 	return {"offsets": [-0.63, 0.63], "height": 0.72, "flat": false, "spread": 0.0, "w0": 0.1, "w1": 0.02, "time": 0.12, "max": 3.0, "alpha": 0.9}
 
 
+## A trail painted on the ground wherever the player has been (ink look), or {} for none:
+## kept for `len` metres behind, fading over the last `fade`.
+func paint_spec() -> Dictionary:
+	if id == "ink":
+		return {"len": 150.0, "fade": 60.0, "step": 1.6, "w": 0.3, "y": 0.045, "color": Color(0.1, 0.1, 0.15, 0.78)}
+	return {}
+
+
+## Ink look: the leap's recharge ring (its own material; the game sets `fill` 0..1).
+func cool_ring() -> ShaderMaterial:
+	return _sm("INK_COOL", {})
+
+
 ## Light-trail colours [at the car, at the far end].
 func trail_colors() -> Array[Color]:
 	match id:

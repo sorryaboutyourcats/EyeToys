@@ -6,6 +6,9 @@ extends RefCounted
 ## Lane-space x is the offset as if the road were one straight 4-lane road
 ## (lanes at -5.4, -1.8, 1.8, 5.4). In the fork the left half (x < 0) shifts
 ## left and the right half shifts right by split(s), opening a median.
+## `fork_x` moves that dividing line: 0 = two lanes each side (levels 1 and 3),
+## 3.6 = the left three lanes and the right one (level 2). side_of(x) says
+## which branch a lane-space x belongs to.
 ##
 ## The constants below are level 1 (the city). Other levels pass their own
 ## curves / fork / jump position to _init (see RacerLevel); the instance
@@ -32,17 +35,19 @@ var total := 0.0
 var curves: Array = CURVES
 var fork: Array = FORK
 var fork_m := FORK_M
+var fork_x := 0.0                   # lane-space x of the line the fork opens along
 var jump_s := TRAIN_S               # the big jump (level 1: the train crossing)
 var _p := PackedVector2Array()      # centreline (x, z)
 var _h := PackedFloat32Array()      # heading (radians, positive = right turn)
 
 
-## cfg (optional): {curves, fork, fork_m, jump_s} to replace the level-1 course.
+## cfg (optional): {curves, fork, fork_m, fork_x, jump_s} to replace the level-1 course.
 func _init(length: float, cfg := {}) -> void:
 	total = length
 	curves = cfg.get("curves", CURVES)
 	fork = cfg.get("fork", FORK)
 	fork_m = cfg.get("fork_m", FORK_M)
+	fork_x = cfg.get("fork_x", 0.0)
 	jump_s = cfg.get("jump_s", TRAIN_S)
 	var n := int(length / STEP) + 2
 	var pos := Vector2.ZERO
@@ -119,9 +124,14 @@ func xf(s: float, side := 0.0, lateral := 0.0, y := 0.0) -> Transform3D:
 	return Transform3D(Basis(Vector3.UP, -th), point(s, lateral + side * split(s), y))
 
 
+## The branch a lane-space x is in: -1 left, 1 right (0 exactly on the dividing line).
+func side_of(x: float) -> float:
+	return signf(x - fork_x)
+
+
 ## Lateral offset of lane-space x at s.
 func lateral_of(s: float, x: float) -> float:
-	return x + signf(x) * split(s)
+	return x + side_of(x) * split(s)
 
 
 ## Inverse of point(): (s, lateral) of a ground position, starting the search at s0.
