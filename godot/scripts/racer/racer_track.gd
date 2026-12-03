@@ -36,18 +36,20 @@ var curves: Array = CURVES
 var fork: Array = FORK
 var fork_m := FORK_M
 var fork_x := 0.0                   # lane-space x of the line the fork opens along
+var ramp_lane := 3                  # the lane with the ramp at jump_s (0..3)
 var jump_s := TRAIN_S               # the big jump (level 1: the train crossing)
 var _p := PackedVector2Array()      # centreline (x, z)
 var _h := PackedFloat32Array()      # heading (radians, positive = right turn)
 
 
-## cfg (optional): {curves, fork, fork_m, fork_x, jump_s} to replace the level-1 course.
+## cfg (optional): {curves, fork, fork_m, fork_x, jump_s, ramp_lane} to replace the level-1 course.
 func _init(length: float, cfg := {}) -> void:
 	total = length
 	curves = cfg.get("curves", CURVES)
 	fork = cfg.get("fork", FORK)
 	fork_m = cfg.get("fork_m", FORK_M)
 	fork_x = cfg.get("fork_x", 0.0)
+	ramp_lane = cfg.get("ramp_lane", 3)
 	jump_s = cfg.get("jump_s", TRAIN_S)
 	var n := int(length / STEP) + 2
 	var pos := Vector2.ZERO

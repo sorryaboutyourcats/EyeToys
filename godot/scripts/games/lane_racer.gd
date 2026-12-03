@@ -67,14 +67,18 @@ var PICK_FAR := 18.0
 var PICK_UNLOCK := 15.0       # once locked, look this close again to unlock (no flicker at the edge)
 var PICK_BAR := 2.5           # depth of the bright line that marks the end of the zone
 var PICK_Y := 0.05            # height of the pads above the road
+var PICK_PLANE := 0.0         # the gaze is dropped onto this height (level 3: the pads float above the catnip)
 var PICK_FRAME := false       # true: each pad is a full frame (near edge and solid sides), not just a fade towards the far bar
 ## The jump (per level: RacerLevel `jump`): take-off speed upwards = forward speed x JUMP_K, within JUMP_VY.
 var JUMP_K := 0.17
 var JUMP_VY := Vector2(10.0, 15.0)
 var JUMP_G := JUMP_GRAVITY
 ## The ramp lane (3) stays free of traffic for this far before the rails.
-const RAMP_CLEAR := 1000.0
-const RAMP_EVAC := 1250.0     # traffic starts leaving the ramp lane this far out, so it is empty by RAMP_CLEAR
+## (Per level: RacerLevel `ramp_clear` / `ramp_evac`; the ramp's lane is the course's `ramp_lane`.)
+var RAMP_CLEAR := 1000.0
+var RAMP_EVAC := 1250.0       # traffic starts leaving the ramp lane this far out, so it is empty by RAMP_CLEAR
+var RAMP_LANE := 3
+var EVAC_LANE := 2            # where traffic leaving the ramp lane goes
 
 ## Set by main's autotest to try a level without changing the saved setting (0 = use the setting).
 static var level_override := 0
@@ -96,6 +100,7 @@ var honk_cool := 0.0
 var honks := 0
 var initials := ""
 var initials_typed := false
+var name_pointer := ""      # main.pointer_hand as last shown on the initials panel
 var name_panel: GazePanel
 var name_cards: Array[GazePanel] = []
 var autopilot := false
@@ -129,6 +134,9 @@ var boost_t := 0.0          # seconds left of the current boost
 var boost_b := 0.0          # the speed it is adding right now
 var boost_cool := 0.0
 var boosts := 0
+var ramp_seen := 0.0        # (dev) see _update_traffic
+var count_mark := 0         # hundreds of metres counted so far (level 3's catnip)
+var count_pulse := 0.0      # the HUD counter glows for a moment at each hundred
 var auto_clear := false     # (autopilot) nothing close ahead in our lane: a boost is safe
 var paint: MeshInstance3D   # the painted trail (looks with a paint_spec)
 var paint_mesh: ImmediateMesh
@@ -193,6 +201,8 @@ var green_zone: MeshInstance3D
 var intro_panel: GazePanel
 var intro_cards: Array[GazePanel] = []
 var style_card: GazePanel
+var engine_level := 1.0     # (fades out past the finish line)
+var air_mute := 0.0         # 0..1: the engine sound is muted while the vehicle is in the air
 var engine: AudioStreamPlayer    # EngineSound, WaterSound or MowerSound (same controls: rpm, throttle, level)
 var _env_saved := {}
 var _sun: DirectionalLight3D
@@ -224,6 +234,23 @@ func start(p_ctx) -> void:
 	JUMP_VY = jump.get("vy", JUMP_VY)
 	JUMP_G = jump.get("gravity", JUMP_G)
 	has_ramp = L.get("ramp", true)
+	RAMP_CLEAR = L.get("ramp_clear", RAMP_CLEAR)
+	RAMP_EVAC = L.get("ramp_evac", RAMP_EVAC)
+	RAMP_LANE = (L.course as Dictionary).get("ramp_lane", 3)
+	EVAC_LANE = RAMP_LANE - 1
+	PICK_PLANE = cam.get("pick_plane", PICK_PLANE)
+	if cam.has("pick_deg"):
+		# The pick zone given as angles below the horizon (seen from a standing player's eyes, 1.6 m above
+		# the rig): it then takes the same part of the view whatever the camera's height and distance.
+		var deg: Dictionary = cam.pick_deg
+		var h := RIG_Y + 1.6 - PICK_PLANE
+		var ahead := func(a: float) -> float: return h / tan(deg_to_rad(a)) + CAR_Z
+		PICK_NEAR = ahead.call(deg.near)
+		PICK_START = ahead.call(deg.start)
+		PICK_FAR = ahead.call(deg.far)
+		PICK_UNLOCK = ahead.call(deg.unlock)
+		PICK_BAR = PICK_FAR - float(ahead.call(deg.bar))
+		print("[racer] pick zone from angles: near %.1f start %.1f far %.1f unlock %.1f bar %.1f m ahead" % [PICK_NEAR, PICK_START, PICK_FAR, PICK_UNLOCK, PICK_BAR])
 	leap = L.get("leap", {})
 	boost = L.get("boost", {})
 	JUMP_G = leap.get("gravity", JUMP_G)
@@ -465,11 +492,11 @@ func _unhandled_input(event: InputEvent) -> void:
 ## True while the median (or the ramp) walls off some lanes.
 func _lane_ok(l: int) -> bool:
 	if airborne or on_ramp:
-		return l == 3 if has_ramp else l == lane_target      # a leap finishes the lane change it started in
+		return l == RAMP_LANE if has_ramp else l == lane_target      # a leap finishes the lane change it started in
 	if track.split(dist) > 0.05 and ((LANES[l] as float) > track.fork_x) != (car_x > track.fork_x):
 		return false
 	var d := track.jump_s - dist
-	if ramp_decided and d > -8.0 and l == 3:
+	if ramp_decided and d > -8.0 and l == RAMP_LANE:
 		return false       # beside the ramp: its side is a wall
 	return true
 
@@ -549,6 +576,8 @@ func _update_dashboard() -> void:
 	else:
 		var count: String = ("    %s" % (str(L.text.count) % _thousands(city.mowed))) if L.text.has("count") else ""
 		dash.set_text("%3d km/h%s\n%.2f km left    %s    crashes %d" % [roundi(kmh), count, left / 1000.0, _fmt_time(race_t), crashes])
+		count_pulse = maxf(0.0, count_pulse - get_process_delta_time() * 2.5)
+		dash.label.modulate = Color(1, 1, 1).lerp(Color(0.75, 1.0, 0.5), count_pulse)
 	var frac := clampf((rpm - 1000.0) / 8000.0, 0.0, 1.0)
 	rpm_fill.scale = Vector3(maxf(frac, 0.001), 1, 1)
 	rpm_fill.position.x = -0.55 + 0.55 * frac
@@ -762,7 +791,7 @@ func _honk() -> void:
 		var opts := []
 		for dl in [-1, 1]:
 			var nl: int = t.lane + dl
-			var into_ramp: bool = has_ramp and nl == 3 and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
+			var into_ramp: bool = has_ramp and nl == RAMP_LANE and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
 			if nl >= 0 and nl < 4 and nl != lane_target and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and _other_branch(nl, t.lane)):
 				opts.append(nl)
 		if opts.is_empty():
@@ -791,7 +820,7 @@ func _gaze_lane() -> int:
 	if d.y > -0.012:
 		gaze_ahead = d.z < 0.0      # at or above the horizon: looking down the road (or at the HUD)
 		return -1
-	var hit := o + d * (-o.y / d.y)
+	var hit := o + d * ((PICK_PLANE - o.y) / d.y)
 	var p := world.transform.affine_inverse() * hit
 	var sl := track.locate(p, _s_at(hit.z))
 	# Only the zone just ahead of the car picks lanes; further down the road is "just looking".
@@ -839,7 +868,7 @@ func _auto_lane() -> int:
 				ttc[i] = minf(ttc[i], v)
 	auto_clear = ttc[cur] > 5.0
 	var d_train := track.jump_s - dist
-	var want_ramp := has_ramp and d_train > 0.0 and d_train < 600.0
+	var want_ramp := has_ramp and d_train > 0.0 and d_train < minf(600.0, RAMP_CLEAR + 40.0)
 	auto_brake = false
 	auto_lift = false
 	if not want_ramp and ttc[cur] > 4.0:
@@ -847,7 +876,7 @@ func _auto_lane() -> int:
 	var best := cur
 	var best_v: float = ttc[cur]
 	for i in 4:
-		if i == cur or not _lane_ok(i) or (want_ramp and i < cur):
+		if i == cur or not _lane_ok(i) or (want_ramp and absi(i - RAMP_LANE) > absi(cur - RAMP_LANE)):
 			continue
 		var ok := true
 		var step := 1 if i > cur else -1
@@ -864,14 +893,14 @@ func _auto_lane() -> int:
 			continue
 		var v: float = ttc[i] - 0.25 * absi(i - cur)
 		if want_ramp:
-			v = 50.0 + i * 100.0
+			v = 350.0 - absi(i - RAMP_LANE) * 100.0
 		if v > best_v + 0.3:
 			best_v = v
 			best = i
 	if best == cur:
 		# Boxed in: ease off, brake only at the last moment (or to reach the ramp lane).
 		auto_lift = ttc[cur] < 2.2
-		auto_brake = speed > 8.0 and (ttc[cur] < 1.4 or (want_ramp and cur != 3 and d_train < 200.0 and speed > 25.0))
+		auto_brake = speed > 8.0 and (ttc[cur] < 1.4 or (want_ramp and cur != RAMP_LANE and d_train < 200.0 and speed > 25.0))
 	return best
 
 
@@ -915,10 +944,14 @@ func tick(delta: float) -> void:
 			race_t += delta
 			_drive(delta)
 		"name", "done":
+			if state == "name" and name_pointer != ctx.pointer_hand:
+				_update_name_panel()      # (the note says who is typing: eyes or controller)
 			speed = maxf(0.0, speed - 25.0 * delta)
+			_follow(delta)
 		"finish":
 			speed = maxf(0.0, speed - 12.0 * delta)
-			engine.level = maxf(0.0, 1.0 - state_t / 1.2)     # engine winds down past the line
+			_follow(delta)
+			engine_level = maxf(0.0, 1.0 - state_t / 1.2)     # engine winds down past the line
 			if state_t > 2.5:
 				_finish()
 				return
@@ -941,11 +974,29 @@ func tick(delta: float) -> void:
 	ctx.set_rig_offset(Vector3(rig_x, RIG_Y, 0))
 	anchor.position = Vector3(rig_x, RIG_Y, 0)
 
+	# In the air the engine (the swimming, the mower) falls silent within a tenth of a second.
+	air_mute = move_toward(air_mute, 1.0 if airborne else 0.0, delta / 0.1)
+	engine.level = engine_level * (1.0 - air_mute)
 	engine.rpm = rpm
 	engine.throttle = throttle if state == "race" else 0.2
 	msg_t -= delta
 	msg_panel.visible = msg_t > 0.0
 	_update_dashboard()
+
+
+## Past the finish line nobody crashes: we brake to stay behind whatever is ahead in our lane.
+func _follow(delta: float) -> void:
+	for t: Dictionary in traffic:
+		if t.knocked or absf(t.x - car_x) > 2.6:
+			continue
+		var gap: float = (CAR_Z - t.z) - (t.len + 4.4) * 0.5      # bumper to bumper; > 0: it is ahead
+		if gap < -t.len:
+			continue
+		var closing: float = speed - t.speed
+		if closing > 0.0 and gap < closing * closing / 60.0 + 5.0:
+			speed = move_toward(speed, maxf(t.speed - 1.0, 0.0), 55.0 * delta)
+		if gap < 1.5:
+			speed = minf(speed, maxf(t.speed - 1.0, 0.0))
 
 
 func _drive(delta: float) -> void:
@@ -1238,9 +1289,9 @@ func _train(delta: float) -> void:
 
 	if has_ramp and not ramp_decided and d <= T.RAMP_START and d > T.RAMP_END:
 		ramp_decided = true
-		on_ramp = absf(car_x - LANES[3]) < 1.6
+		on_ramp = absf(car_x - LANES[RAMP_LANE]) < 1.6
 		if on_ramp:
-			lane_target = 3
+			lane_target = RAMP_LANE
 	if on_ramp:
 		if d > T.RAMP_END:
 			car_y = T.RAMP_H * (T.RAMP_START - d) / (T.RAMP_START - T.RAMP_END)
@@ -1253,6 +1304,8 @@ func _train(delta: float) -> void:
 			_msg(L.text.get("jump", "JUMP!" if level == 1 else "LEAP!"), 1.0, Color(0.4, 1.0, 0.5))
 			_snd("jump")
 			print("[racer] jump at %.0f km/h" % (speed * 3.6))
+			if autopilot:
+				print("[racer] ramp lane: free of traffic for the last %.0f m before the jump" % (track.jump_s - ramp_seen))
 	elif airborne:
 		car_vy -= JUMP_G * delta
 		car_y += car_vy * delta
@@ -1364,12 +1417,12 @@ func _spawn_row(row: float) -> void:
 	# Nothing spawns in the ramp lane well before the crossing (spawns drift forward before we reach them).
 	var ramp_run := has_ramp and s > track.jump_s - RAMP_EVAC and s < track.jump_s
 	if ramp_run:
-		lanes = [0, 1, 2]
+		lanes.erase(RAMP_LANE)
 		n = mini(n, 2)
 	_shuffle(lanes, rng)
 	if s > track.fork[0] - 220.0 and s < track.fork[3] + 40.0:
 		# In the fork each branch has only two lanes: never block both in one row.
-		lanes = [fork_l, 2 if ramp_run else fork_r]
+		lanes = [fork_l, (5 - RAMP_LANE) if ramp_run else fork_r]
 		if track.fork_x != 0.0:
 			lanes = [fork_l, 2]      # an uneven fork (three lanes + one): the single lane stays free of traffic
 		if rng.randf() < 0.5:
@@ -1472,7 +1525,9 @@ func _update_traffic(delta: float) -> void:
 	# Cars waiting at the crossing gate (lanes 0-2), brake lights on.
 	if has_ramp and not queue_spawned and dist > track.jump_s - 430.0 and dist < track.jump_s:
 		queue_spawned = true
-		for lane in 3:
+		for lane in 4:
+			if lane == RAMP_LANE:
+				continue
 			var back: float = T.GATE + 4.0
 			for k in 2:
 				var kind: String = _pick(L.queue, qrng)
@@ -1494,10 +1549,10 @@ func _update_traffic(delta: float) -> void:
 			# into it) moves over to lane 2, or quietly disappears if it is far off in the fog.
 			var in_run: bool = has_ramp and s > track.jump_s - RAMP_CLEAR and s < track.jump_s + 40.0
 			var evac: bool = has_ramp and s > track.jump_s - RAMP_EVAC and s < track.jump_s + 40.0
-			if evac and t.speed > 0.0 and (t.lane == 3 or t.target == 3) and t.target != 2:
-				var cuts_us: bool = absf(car_x - LANES[2]) < 2.6 and t.z > CAR_Z - 45.0
-				if _lane_free(2, t.z, t) and not cuts_us:
-					t.target = 2
+			if evac and t.speed > 0.0 and (t.lane == RAMP_LANE or t.target == RAMP_LANE) and t.target != EVAC_LANE:
+				var cuts_us: bool = absf(car_x - LANES[EVAC_LANE]) < 2.6 and t.z > CAR_Z - 45.0
+				if _lane_free(EVAC_LANE, t.z, t) and not cuts_us:
+					t.target = EVAC_LANE
 					t.blink = 0.8
 				elif t.z < -180.0:
 					t.z = 100.0        # past the removal line below
@@ -1510,7 +1565,9 @@ func _update_traffic(delta: float) -> void:
 				_fish_leap(t, s, delta)
 			node = t.node          # (brake lights may have rebuilt it)
 			t.z += (speed - t.speed) * delta
-			if autopilot and in_run and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and t.x > 3.7 and t.speed > 0.0:
+			if autopilot and has_ramp and s < track.jump_s and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and absf(t.x - LANES[RAMP_LANE]) < 1.7 and t.speed > 0.0:
+				ramp_seen = dist      # (dev) the last place from which the ramp lane had traffic ahead
+			if autopilot and in_run and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and absf(t.x - LANES[RAMP_LANE]) < 1.7 and t.speed > 0.0:
 				print("[racer] RAMP LANE BLOCKED by %s at %.0f m before the rails (z %.0f)" % [t.kind, track.jump_s - s, t.z])
 			# Occasional lane changes (with blinkers) later in the race; never across the fork's median.
 			if t.target < 0 and t.z > t.change_at:
@@ -1518,7 +1575,7 @@ func _update_traffic(delta: float) -> void:
 				var in_fork: bool = s > track.fork[0] - 140.0 and s < track.fork[3]
 				for dl in [-1, 1]:
 					var nl: int = t.lane + dl
-					var into_ramp: bool = has_ramp and nl == 3 and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
+					var into_ramp: bool = has_ramp and nl == RAMP_LANE and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
 					if nl >= 0 and nl < 4 and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and _other_branch(nl, t.lane)):
 						opts.append(nl)
 				t.change_at = 1e9
@@ -1575,7 +1632,7 @@ func _stop_short(t: Dictionary, delta: float, at_gate: bool) -> void:
 	var gap: float = dz - reach                       # bumper-to-bumper
 	# In our way: in the lane we are in, or the one we are moving into.
 	var in_path: bool = absf(t.x - car_x) < 2.6 or (absf(t.x - (LANES[lane_target] as float)) < 2.6 and absf(car_x - t.x) < 4.0)
-	var threat: bool = state == "race" and not airborne and dz > reach * 0.35 and in_path and t.speed > speed - 0.5
+	var threat: bool = state != "intro" and state != "countdown" and not airborne and dz > reach * 0.35 and in_path and t.speed > speed - 0.5
 	if threat:
 		var closing: float = t.speed - speed
 		if gap < closing * closing / 40.0 + 6.0:
@@ -1612,6 +1669,14 @@ func _crash(t: Dictionary) -> void:
 func _update_car_visuals(delta: float) -> void:
 	car.position = Vector3(car_x, car_y, CAR_Z)
 	car_p["boost"] = boost_t > 0.0
+	car_p["cutting"] = city.cutting and state == "race"
+	if engine is MowerSound:
+		(engine as MowerSound).cut = 1.0 if (city.cutting and state == "race" and not airborne) else 0.0
+	if L.text.has("count") and int(city.mowed / 100.0) > count_mark:      # every 100 m counted: a small "+100" and a soft note
+		count_mark = int(city.mowed / 100.0)
+		count_pulse = 1.0
+		car_p["pop_text"] = "+100"
+		_snd("count")
 	veh.animate(car_p, delta, speed, braking)
 	_draw_trail(delta)
 	_draw_paint()
@@ -1667,9 +1732,10 @@ func _show_name_entry(rank: int, tot: float) -> void:
 	msg_t = 0.0
 	initials = str(UI.get_setting("laneracer", "initials", ""))
 	initials_typed = false
+	ctx.hand_cards = true      # a controller that is picked up can type instead of the eyes
 	var c := Vector3(0, center.y, 0)
 	var crash_txt := "" if crashes == 0 else "  (%s + %d crash%s)" % [_fmt_time(race_t), crashes, "" if crashes == 1 else "es"]
-	name_panel = GazePanel.new(Vector2(1.5, 0.3), "", 34, Color(0.05, 0.05, 0.1, 0.85))
+	name_panel = GazePanel.new(Vector2(1.5, 0.36), "", 32, Color(0.05, 0.05, 0.1, 0.85))
 	name_panel.set_meta("head", "%s  #%d!   %s%s" % ["NEW RECORD" if rank == 1 else "TOP %d" % RacerBoard.SHOW, rank, RacerBoard.fmt(tot), crash_txt])
 	anchor.add_child(name_panel)
 	name_panel.position = UI.place(c, 0.0, 0.0, 11.0, 2.4)
@@ -1690,7 +1756,9 @@ func _update_name_panel() -> void:
 	var slots := ""
 	for i in 3:
 		slots += (initials[i] if i < initials.length() else "_") + " "
-	name_panel.set_text("%s\nYour initials:   %s   (look at OK when done)" % [name_panel.get_meta("head"), slots.strip_edges()])
+	name_pointer = ctx.pointer_hand
+	var how := "Controller: point and pull the trigger" if name_pointer != "" else ("look at OK when done" + ("  ·  or point a controller" if gaze.xr_active else ""))
+	name_panel.set_text("%s\nYour initials:   %s\n(%s)" % [name_panel.get_meta("head"), slots.strip_edges(), how])
 
 
 func _on_key(k: String) -> void:
@@ -1721,6 +1789,7 @@ func _submit(who: String) -> void:
 	for card in name_cards:
 		ctx.remove_card(card)
 	name_cards.clear()
+	ctx.hand_cards = false
 	if name_panel:
 		name_panel.queue_free()
 		name_panel = null

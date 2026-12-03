@@ -50,6 +50,17 @@ var cards: Array[GazePanel] = []
 var calib_card: GazePanel
 
 var mode := "menu"  # menu | game | result
+## Cards by controller. A game can set `hand_cards` (Lane Racer does on its initials keyboard): then a
+## controller that is moved or pressed takes over from the eyes. A laser from that hand shows what it points at,
+## its trigger selects, and gaze dwell is off until the controller has been still for HAND_IDLE seconds.
+const HAND_MOVE := 0.04        # metres within HAND_WINDOW seconds that count as "the controller is being used"
+const HAND_WINDOW := 0.5
+const HAND_IDLE := 6.0
+var hand_cards := false
+var pointer_hand := ""         # "" = the eyes select
+var _hand_ref := {}            # hand -> [position, time]
+var _pointer_t := 0.0
+var laser: MeshInstance3D
 var game: Node3D = null
 var current_game: GDScript = null
 var pending_face := false
@@ -143,6 +154,7 @@ func _on_session_begun() -> void:
 
 
 func _on_controller_button(button: String, hand: String) -> void:
+	_point_with(hand)
 	if _forward_button(button, hand):
 		return
 	match button:
@@ -164,16 +176,75 @@ func _on_controller_release(button: String, hand: String) -> void:
 
 ## Aim ray of a hand as [origin, direction]. "mouse" (and any hand on desktop) = the mouse ray.
 func hand_ray(hand: String) -> Array:
-	if gaze.xr_active and controllers.has(hand):
+	if _hand_live(hand):
 		var t: Transform3D = (controllers[hand] as Node3D).global_transform
 		return [t.origin, -t.basis.z.normalized()]
 	var mp := get_viewport().get_mouse_position()
 	return [desktop_camera.project_ray_origin(mp), desktop_camera.project_ray_normal(mp)]
 
 
+## True if this hand's controller node can be used (in the headset; meta "sim" marks a stand-in made by a desktop test).
+func _hand_live(hand: String) -> bool:
+	return controllers.has(hand) and (gaze.xr_active or (controllers[hand] as Node).has_meta("sim"))
+
+
+## A controller was pressed or moved: while `hand_cards` is on, it now selects the cards.
+func _point_with(hand: String) -> void:
+	if not hand_cards or mode != "game":
+		return
+	if pointer_hand != hand:
+		print("[cards] controller input: %s" % hand)
+	pointer_hand = hand
+	_pointer_t = Time.get_ticks_msec() / 1000.0
+
+
+## Watch a controller's position: more than HAND_MOVE within HAND_WINDOW seconds counts as using it.
+func _hand_motion(hand: String, pos: Vector3) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	if not _hand_ref.has(hand) or now - float(_hand_ref[hand][1]) > HAND_WINDOW:
+		_hand_ref[hand] = [pos, now]
+	elif pos.distance_to(_hand_ref[hand][0]) > HAND_MOVE:
+		_hand_ref[hand] = [pos, now]
+		_point_with(hand)
+
+
+func _update_pointer() -> void:
+	if mode != "game":
+		hand_cards = false
+	if hand_cards:
+		for hand: String in controllers:
+			var c: Node3D = controllers[hand]
+			if _hand_live(hand) and (not c is XRController3D or (c as XRController3D).get_is_active()):
+				_hand_motion(hand, c.global_position)
+	if pointer_hand != "" and (not hand_cards or Time.get_ticks_msec() / 1000.0 - _pointer_t > HAND_IDLE):
+		print("[cards] gaze input")
+		pointer_hand = ""
+	if laser == null:
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.006, 0.006, 1.0)
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = Color(0.45, 0.95, 1.0)
+		laser = MeshInstance3D.new()
+		laser.mesh = bm
+		laser.material_override = m
+		laser.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(laser)
+	laser.visible = pointer_hand != ""
+	if laser.visible:
+		var ray := hand_ray(pointer_hand)
+		var o: Vector3 = ray[0]
+		var d: Vector3 = ray[1]
+		var length := 4.0
+		for c in cards:      # stop at the card it points at
+			if c.is_visible_in_tree() and _card_hit(c):
+				length = minf(length, o.distance_to(c.global_position))
+		laser.global_transform = Transform3D(Basis.looking_at(d, Vector3.UP if absf(d.y) < 0.99 else Vector3.RIGHT).scaled_local(Vector3(1, 1, length)), o + d * length * 0.5)
+
+
 ## Where a hand is, for effects that start at the controller. Desktop: below the camera.
 func hand_position(hand: String) -> Vector3:
-	if gaze.xr_active and controllers.has(hand):
+	if _hand_live(hand):
 		return (controllers[hand] as Node3D).global_position
 	var side := -0.25 if hand == "left_hand" else 0.25
 	return gaze.head_origin + gaze.head_basis * Vector3(side, -0.3, -0.2)
@@ -610,17 +681,25 @@ func on_action() -> void:
 
 
 func _card_hit(c: GazePanel) -> bool:
-	# Intersect the gaze ray with the card's plane; accept a small angular margin.
+	# Intersect the gaze ray (or the pointing controller's) with the card's plane; accept a small angular margin.
+	var ro := gaze.origin
+	var rd := gaze.dir
+	var slack := 1.5 if gaze.source == "eyes" else 0.8
+	if pointer_hand != "":
+		var ray := hand_ray(pointer_hand)
+		ro = ray[0]
+		rd = ray[1]
+		slack = 0.4
 	var t := c.global_transform
 	var n := t.basis.z.normalized()
-	var denom := n.dot(gaze.dir)
+	var denom := n.dot(rd)
 	if absf(denom) < 1e-4:
 		return false
-	var d := n.dot(t.origin - gaze.origin) / denom
+	var d := n.dot(t.origin - ro) / denom
 	if d <= 0.0:
 		return false
-	var local := t.affine_inverse() * (gaze.origin + gaze.dir * d)
-	var margin := d * tan(deg_to_rad(1.5 if gaze.source == "eyes" else 0.8))
+	var local := t.affine_inverse() * (ro + rd * d)
+	var margin := d * tan(deg_to_rad(slack))
 	return absf(local.x) <= c.size.x / 2.0 + margin and absf(local.y) <= c.size.y / 2.0 + margin
 
 
@@ -634,6 +713,11 @@ func _update_cards(delta: float) -> void:
 		if c.get_meta("needs_release", false):
 			if not looking:
 				c.set_meta("needs_release", false)
+			c.set_hover(looking)
+			continue
+		if pointer_hand != "":      # a controller is pointing: it highlights, only its trigger selects
+			c.dwell = 0.0
+			c.ring.set_progress(0.0)
 			c.set_hover(looking)
 			continue
 		c.dwell = c.dwell + delta if looking else maxf(0.0, c.dwell - delta * 3.0)
@@ -674,6 +758,7 @@ func _process(delta: float) -> void:
 
 	if mode == "game" and game:
 		game.tick(delta)
+	_update_pointer()
 	_update_cards(delta)
 
 	if hud.visible:

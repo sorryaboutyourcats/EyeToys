@@ -202,6 +202,7 @@ var simple := false             # traffic, seen from behind: no face details
 var lean_extra := 0.0            # radians, e.g. slumped over the handle
 var head_drop := 0.0             # radians
 var tail_droop := 0.0            # 0..1, tail hangs down (asleep)
+var mow_work := 0.0              # 0..1: the mower is cutting (it rattles and bobs more)
 var mower: Node3D
 var head: Node3D
 var clock := 0.0
@@ -465,6 +466,9 @@ func pose() -> void:
 		var shake := amp * run * 0.012 * sin(2.0 * TAU * p + 1.0)
 		mower.position = Vector3(0, 0, MOW_Z + amp * lerpf(0.006, 0.02, s) * sin(2.0 * TAU * p))
 		mower.rotation = Vector3(shake * 2.0, 0, shake)
+		if mow_work > 0.0:
+			mower.position.y = mow_work * 0.014 * (1.0 + sin(clock * 41.0))
+			mower.rotation += Vector3(0.03 * sin(clock * 29.0), 0, 0.022 * sin(clock * 37.0)) * mow_work
 		grip_l = mower.transform * Vector3(-0.19, 1.0, 0.62)
 		grip_r = mower.transform * Vector3(0.19, 1.0, 0.62)
 		for w in _wheels:

@@ -66,7 +66,7 @@ func _plan() -> void:
 		var lane := rng.randi() % 4
 		var gap := rng.randf_range(330.0, 470.0)
 		if s > track.jump_s - 460.0 and s < track.jump_s:
-			lane = mini(lane, 2)       # the ramp lane stays plain in the run-up
+			lane = (lane + 1) % 4 if lane == track.ramp_lane else lane       # the ramp lane stays plain in the run-up
 		if absf(s - track.jump_s) > 60.0:
 			pickups.append({"s0": s, "s1": s + ZOOM_LEN, "lane": lane, "taken": false, "node": null})
 			_features.append([s, "zoom", pickups.size() - 1])
@@ -253,7 +253,7 @@ func _build_seg(i: int) -> Array:
 		m.set_shader_parameter("flower", flowers[k])
 		m.set_shader_parameter("swath_hw", RacerCats.SWATH_HW)
 		# No catnip in the river, nor under the dock ramp.
-		m.set_shader_parameter("hole", Vector2(river.x - (27.0 if lane == 3 else 1.0), river.y + 1.0))
+		m.set_shader_parameter("hole", Vector2(river.x - (27.0 if lane == track.ramp_lane else 1.0), river.y + 1.0))
 		for p in pickups:
 			if p.lane == lane and p.s1 > mid - SEG * 0.5 and p.s0 < mid + SEG * 0.5:
 				m.set_shader_parameter("zoom", Vector2(p.s0, p.s1))
@@ -305,7 +305,7 @@ func tick(delta: float, g: Node) -> void:
 	var near: Array[Vector4] = []
 	var far: Array[Vector4] = []
 	var fresh: bool = _my_lane >= 0 and g.state == "race"      # is the mower in catnip nobody has cut yet?
-	if front > river.x - (27.0 if _my_lane == 3 else 1.0) and front < river.y + 1.0:
+	if front > river.x - (27.0 if _my_lane == track.ramp_lane else 1.0) and front < river.y + 1.0:
 		fresh = false      # the river, the dock
 	for c: Vector4 in _closed:
 		if fresh and int(c.x) == _my_lane and front > c.y and front < c.z:
@@ -337,6 +337,7 @@ func tick(delta: float, g: Node) -> void:
 				near.append(c)
 			else:
 				far.append(c)
+	cutting = fresh and front - _last_front > 0.01
 	if fresh and front - _last_front < 5.0:      # (a step, not a jump in distance)
 		mowed += maxf(0.0, front - _last_front)
 	_last_front = front
@@ -572,20 +573,23 @@ func _pond(b: RacerGeo.Batch, root: Node3D, s: float) -> void:
 	_duck(b, Vector3(-3.4, 0.03, -1.0), 1.3, 2.4)
 
 
-## The warning before the river: a board, white crosses over lanes 0-2, a green "DOCK" arrow over lane 3.
+## The warning before the river: a board, white crosses over the closed lanes, a green "DOCK" arrow over the dock's lane.
 func _river_sign(b: RacerGeo.Batch, dist_text: String) -> void:
 	_frame(b)
-	_board(b, Vector3(-2.2, 7.3, 0.1), Vector2(11.4, 1.6), "RIVER  %s   DOCK: RIGHT LANE" % dist_text)
+	var rx: float = LANES[track.ramp_lane]
+	_board(b, Vector3(0, 8.2, 0.1), Vector2(13.0, 1.1), "RIVER  %s   TAKE THE DOCK" % dist_text)
 	var white := style.emit(WHITE)
-	for lane in 3:
+	for lane in 4:
+		if lane == track.ramp_lane:
+			continue
 		for k: float in [-1.0, 1.0]:
-			b.box(Vector3(1.5, 0.26, 0.08), Vector3(LANES[lane], 5.7, 0.1), white, Basis(Vector3.BACK, k * PI / 4.0))
-	_board(b, Vector3(5.4, 6.9, 0.1), Vector2(3.0, 2.6), "", Color(0.2, 0.6, 0.32))
-	b.label("DOCK", Vector3(5.4, 7.6, 0.18), 0.8, Color(1, 1, 1))
-	b.add(_cone(), Transform3D(Basis(Vector3.BACK, PI).scaled_local(Vector3(1.5, 1.2, 0.1)), Vector3(5.4, 6.5, 0.18)), white)
+			b.box(Vector3(1.5, 0.26, 0.08), Vector3(LANES[lane], 6.5, 0.1), white, Basis(Vector3.BACK, k * PI / 4.0))
+	_board(b, Vector3(rx, 6.6, 0.1), Vector2(3.0, 1.9), "", Color(0.2, 0.6, 0.32))
+	b.label("DOCK", Vector3(rx, 7.1, 0.18), 0.6, Color(1, 1, 1))
+	b.add(_cone(), Transform3D(Basis(Vector3.BACK, PI).scaled_local(Vector3(1.3, 0.9, 0.1)), Vector3(rx, 6.25, 0.18)), white)
 
 
-## The river. A white picket fence closes lanes 0-2 (the "gate"); a dock in lane 3 ramps up to the jump.
+## The river. A white picket fence closes every lane but one (the "gate"); in that lane a dock ramps up to the jump.
 func _river(b: RacerGeo.Batch, root: Node3D) -> void:
 	var T := RacerTrack
 	var st := SurfaceTool.new()
@@ -600,11 +604,17 @@ func _river(b: RacerGeo.Batch, root: Node3D) -> void:
 	mi.material_override = style.meadow("water", {"span": river})
 	root.add_child(mi)
 	var white := style.lit(WHITE)
-	for k in 16:
-		b.box(Vector3(0.34, 1.4, 0.1), Vector3(-7.4 + k * 0.72, 0.7, T.GATE), white)
-	for y: float in [0.5, 1.05]:
-		b.box(Vector3(11.4, 0.16, 0.08), Vector3(-2.0, y, T.GATE - 0.08), white)
-	_dock(b, LANES[3], 1.55, T.RAMP_START, T.RAMP_END, 0.05, T.RAMP_H, true)
+	var rx: float = LANES[track.ramp_lane]
+	for span: Array in [[-7.4, rx - 1.75], [rx + 1.75, 7.4]]:      # the fence, either side of the dock
+		var w: float = float(span[1]) - float(span[0])
+		if w < 0.5:
+			continue
+		var n := int(round(w / 0.72)) + 1
+		for k in n:
+			b.box(Vector3(0.34, 1.4, 0.1), Vector3(lerpf(span[0], span[1], float(k) / (n - 1)), 0.7, T.GATE), white)
+		for y: float in [0.5, 1.05]:
+			b.box(Vector3(w + 0.3, 0.16, 0.08), Vector3((float(span[0]) + float(span[1])) * 0.5, y, T.GATE - 0.08), white)
+	_dock(b, rx, 1.55, T.RAMP_START, T.RAMP_END, 0.05, T.RAMP_H, true)
 	# Rubber ducks drifting on the water (muted, so the dock stays the brightest thing).
 	for d: Array in [[-6.0, -3.0, 1.3, 0.5], [0.5, -8.0, 1.0, 2.6], [11.0, -5.0, 1.1, 3.6], [-14.0, -9.0, 1.2, 4.4]]:
 		_duck(b, Vector3(d[0], 0.03, d[1]), d[2], d[3])

@@ -23,7 +23,10 @@ extends RefCounted
 ##               desktop_pitch (degrees), pick_near..pick_far (gaze this far ahead of the vehicle picks lanes),
 ##               pick_start (where the painted pads begin), pick_unlock, pick_bar, pick_y (height of the pads)
 ##   palette     colours and numbers of the look (see RacerStyle.MEADOW for the keys)
-##               pick_frame (true: pads are full frames)
+##               pick_frame (true: pads are full frames); or pick_deg {near, start, far, unlock, bar}: the same
+##               zone as angles below the horizon (overrides the metres), pick_plane (height the gaze is dropped onto)
+##   ramp_clear  the ramp lane is free of traffic for this many metres before the jump; ramp_evac: traffic starts
+##               leaving it this far out. (The ramp's lane is the course's `ramp_lane`, default 3.)
 ##   jump        {k, vy, gravity}: upward take-off speed = forward speed x k, within vy (Vector2 min, max)
 ##   ramp        false = no ramp / gate at jump_s; `obstacles` ([{s, depth, lanes, kind}]) are leapt over instead
 ##   leap        {vy, gravity, cooldown, min_speed, clear, wink_s}: the left wink is a leap, not the horn
@@ -50,6 +53,11 @@ const DEFS := {
 		"styles": ["cel", "ps1", "rain"],
 		"default_style": "rain",
 		"gears": true,
+		"board": "level1b",         # the ramp lane is no longer empty for a kilometre: a fresh leaderboard
+		# The ramp lane is only kept clear for the last stretch: 220 m is 2.4 s at top speed (3.7 s at 60 m/s), just
+		# before the "200 m" sign, and traffic starts leaving it 120 m earlier. Before that it has traffic like any lane.
+		"ramp_clear": 220.0,
+		"ramp_evac": 340.0,
 		"kinds": [[0.12, "van"], [0.2, "truck"], [0.27, "bus"], [0.42, "taxi"], [0.65, "hatch"]],
 		"kind_default": "sedan",
 		"queue": ["sedan", "hatch", "taxi", "van"],
@@ -110,12 +118,13 @@ const DEFS := {
 		"name": "Catnip Meadow",
 		"course": {
 			"curves": [[220.0, 520.0, 0.0018], [580.0, 840.0, -0.0020], [1340.0, 1640.0, -0.0014],
-				[1700.0, 2000.0, 0.0020], [2040.0, 2340.0, -0.0016], [2900.0, 3180.0, -0.0018], [3220.0, 3460.0, 0.0018], [3500.0, 3700.0, -0.0012]],
+				[1700.0, 2000.0, 0.0020], [2040.0, 2340.0, -0.0016], [2900.0, 3180.0, -0.0018], [3220.0, 3460.0, 0.0018], [3500.0, 3760.0, -0.0012]],
 			"fork": [900.0, 1070.0, 1290.0, 1460.0],
 			"fork_m": 14.0,
 			"jump_s": 2700.0,
+			"ramp_lane": 2,         # the dock is in the third lane from the left
 		},
-		"race_len": 3800.0,
+		"race_len": 3950.0,
 		"traffic_seed": 5005,
 		"queue_seed": 6006,
 		"world": preload("res://scripts/racer/racer_meadow.gd"),
@@ -129,7 +138,9 @@ const DEFS := {
 		"speed_scale": 0.2,
 		"live_traffic": true,
 		"bell_every": 0.9,
-		"board": "level3b",         # traffic thinned and the bell became a boost: a fresh leaderboard
+		"board": "level3c",         # the dock moved to the third lane and its lane is only cleared late: a fresh leaderboard
+		"ramp_clear": 220.0,        # (as in level 1)
+		"ramp_evac": 340.0,
 		"horn": false,              # the left wink is the boost here
 		"sleepers": 0.6,            # the share of cats that would be honkable are sleep-walkers at this share of their speed
 		# Traffic thins out: from 40 % of the course the rows are gap0 (rising to gap1 at the finish) times as far apart,
@@ -138,18 +149,22 @@ const DEFS := {
 		# The boost: +add m/s that eases out over `time` seconds; `cooldown` seconds (from its start) before the next.
 		"boost": {"add": 12.0, "time": 1.5, "cooldown": 4.0, "wink_s": 0.1},
 		"sound": {"engine": "mower", "bell": "chime", "horn": "quack", "cutoff": "meow", "jump": "hop", "land": "thump",
-			"bad": "yowl", "pickup": "sparkle", "boost": "purrzoom"},
+			"bad": "yowl", "pickup": "sparkle", "boost": "purrzoom", "count": "nip"},
 		"text": {
-			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST (desktop: H, controller: A / X); the ring around the cat turns gold when it is ready.\nFresh catnip you mow is counted.  The path splits around a pond, then a river: take the DOCK in the right lane.",
-			"warn": "RIVER!  DOCK: RIGHT LANE", "gate": "FENCE!  DOCK = RIGHT LANE", "jump": "HOP!",
+			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST (desktop: H, controller: A / X); the ring around the cat turns gold when it is ready.\nFresh catnip you mow is counted.  The path splits around a pond, then a river: take the DOCK in the THIRD lane (the signs point at it).",
+			"warn": "RIVER!  DOCK: 3RD LANE", "gate": "FENCE!  DOCK = 3RD LANE", "jump": "HOP!",
 			"jumped": "hopped the river", "boost": "ZOOM!", "boost_wait": "NOT YET",
 			"count": "nip %s m", "counted": "%s m of catnip",
 			"pickup": "ZOOMIES!  ¢50", "pickups": "zoomies",
 		},
 		# Closer than the other levels: the cat is small. The cat sits about 29 degrees below the horizon and the pads
-		# 14-18 degrees down, which is more than the project's +-15 degree comfort rule; to be judged in the headset.
+		# (more than the project's +-15 degree comfort rule; to be judged in the headset); the lane pads are 8-16 degrees down.
 		"camera": {"car_z": -6.0, "rig_y": 3.2, "desktop_pitch": -18.0,
-			"pick_near": 2.5, "pick_start": 9.0, "pick_far": 14.0, "pick_unlock": 12.0, "pick_bar": 0.5, "pick_y": 0.68, "pick_frame": true},
+			# The pick zone as angles below the horizon, the same band of the view as in levels 1 and 2 (there, in
+			# metres: -3 .. 18 m ahead of a car 10 m away, seen from 3.8 m up). The pads float above the catnip
+			# (`pick_y`), and the gaze is dropped onto that height (`pick_plane`), not onto the ground under it.
+			"pick_deg": {"near": 28.5, "start": 15.7, "far": 7.7, "unlock": 8.6, "bar": 8.4},
+			"pick_y": 0.68, "pick_plane": 0.68, "pick_frame": true},
 		# A low hop: the eye is not raised for the jump, and the cat must not fly up out of view.
 		"jump": {"k": 0.06, "vy": Vector2(4.0, 5.5), "gravity": 30.0},
 		# Late afternoon: sage and blue-sage catnip with amber tips on a dark bed, light-brown swaths, a peach sky.

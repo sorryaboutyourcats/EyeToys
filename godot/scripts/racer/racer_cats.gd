@@ -89,27 +89,28 @@ static func player(style: RacerStyle) -> Dictionary:
 	for q: float in [-1.0, 1.0]:
 		MowCat.part(brake, "blob", style.lit(Color(0.72, 0.62, 0.46)), Vector3(q * 0.4, 0.2, CAT_Z + 0.55), Vector3(0.55, 0.36, 0.6))
 	brake.visible = false
-	# Clippings fly off the mower and are swept back (they are gone before they reach the player's eyes).
+	# While the mower is in fresh catnip, bright clippings spray off it and are swept back (they are gone before
+	# they reach the player's eyes). Over ground that is already mowed there are none: that contrast is the point.
 	var nips: Array = RacerStyle.pal("nips")
 	var clip := CPUParticles3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(0.07, 0.14, 0.07)
 	clip.mesh = bm
-	clip.material_override = style.emit(nips[0])
-	clip.amount = 20
-	clip.lifetime = 0.5
+	clip.material_override = style.emit((nips[0] as Color).lerp(Color(0.7, 1.0, 0.5), 0.45))
+	clip.amount = 48
+	clip.lifetime = 0.55
 	clip.local_coords = false
 	clip.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	clip.emission_box_extents = Vector3(0.5, 0.1, 0.15)
-	clip.direction = Vector3(0.0, 1.0, 0.5)
-	clip.spread = 50.0
-	clip.initial_velocity_min = 2.0
-	clip.initial_velocity_max = 4.4
+	clip.emission_box_extents = Vector3(0.6, 0.1, 0.15)
+	clip.direction = Vector3(0.0, 1.0, 0.45)
+	clip.spread = 60.0
+	clip.initial_velocity_min = 2.6
+	clip.initial_velocity_max = 5.6
 	clip.gravity = Vector3(0, -9.0, 12.0)
 	clip.angular_velocity_min = -400.0
 	clip.angular_velocity_max = 400.0
-	clip.scale_amount_min = 0.5
-	clip.scale_amount_max = 1.2
+	clip.scale_amount_min = 0.9
+	clip.scale_amount_max = 2.0
 	clip.position = Vector3(0, 0.3, -CUT + 0.3)
 	clip.emitting = false
 	root.add_child(clip)
@@ -125,7 +126,12 @@ static func player(style: RacerStyle) -> Dictionary:
 	cq.material_override = cool
 	cq.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(cq)
-	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": [sh], "cat": cat, "clip": clip, "cool": cool}
+	var pop := style.label("", 0.3, Color(0.8, 1.0, 0.6), true)
+	pop.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	pop.alpha_cut = Label3D.ALPHA_CUT_DISABLED
+	pop.visible = false
+	root.add_child(pop)
+	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": [sh], "cat": cat, "clip": clip, "cool": cool, "pop": pop}
 
 
 ## How hard a cat runs (MowCat.speed, 0..1) at a game speed in m/s: a walk at
@@ -143,7 +149,21 @@ static func animate(p: Dictionary, delta: float, speed: float, braking: bool) ->
 		cat.speed = move_toward(cat.speed, gait(speed) * (0.6 if braking else 1.0), delta * 1.6)
 	cat.advance(delta)
 	var clip: CPUParticles3D = p.clip
-	clip.emitting = speed > 3.0 and (p.root as Node3D).position.y < 0.3
+	var cutting: bool = p.get("cutting", false) and speed > 3.0 and (p.root as Node3D).position.y < 0.3
+	clip.emitting = cutting
+	cat.mow_work = move_toward(cat.mow_work, 1.0 if cutting else 0.0, delta * 6.0)
+	# "+100" pops up over the mower every hundred metres of fresh catnip.
+	var pop: Label3D = p.pop
+	if str(p.get("pop_text", "")) != "":
+		pop.text = p.pop_text
+		p["pop_text"] = ""
+		p["pop_t"] = 0.9
+	var pt: float = p.get("pop_t", 0.0)
+	pop.visible = pt > 0.0
+	if pt > 0.0:
+		p["pop_t"] = pt - delta
+		pop.position = Vector3(0.9, 2.2 + (0.9 - pt) * 1.2, -1.2)
+		pop.modulate.a = clampf(pt / 0.35, 0.0, 1.0)
 
 
 ## A traffic cat as a node. Meta "cat" (its MowCat), "blinkers" (two amber
