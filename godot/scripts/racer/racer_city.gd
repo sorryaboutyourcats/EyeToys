@@ -30,6 +30,7 @@ var _bld := [[], []]             # per side: {s, d, w, h, i}
 var _median: Array = []
 var _features: Array = []        # [s, kind, data]
 var obstacles: Array = []        # things to leap over (level 2)
+var mowed := 0.0                 # metres of fresh catnip the player has mowed (level 3)
 var pickups: Array = []          # {s0, s1, lane, taken}: stretches that give a speed kick when driven over (level 3)
 
 

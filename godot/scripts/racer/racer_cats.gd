@@ -5,8 +5,8 @@ extends RefCounted
 ## mower) facing -Z with the origin on the ground under its middle.
 ##
 ## Unlike cars, the traffic is alive: the game calls tick() for every cat each
-## frame (its walk follows its speed; honkable cats sleep-walk slumped over
-## their mower until they are honked awake).
+## frame (its walk follows its speed; sleepy cats sleep-walk slowly, slumped
+## over their mower).
 
 const KINDS := ["cat", "small", "big"]
 const LENGTH := {"cat": 3.2, "small": 2.9, "big": 3.6, "player": 3.2}
@@ -70,7 +70,8 @@ static func _shadow(style: RacerStyle, parent: Node3D, size: float) -> MeshInsta
 
 ## The player: a ginger tabby with a white chest and paws and a teal bandana,
 ## pushing a red mower. Returns the same dictionary as RacerCars.player, plus
-## "cat" and "clip" (the clippings) for animate().
+## "cat" and "clip" (the clippings) for animate(), and "cool" (the material of
+## the boost's recharge ring).
 static func player(style: RacerStyle) -> Dictionary:
 	var root := Node3D.new()
 	var body := Node3D.new()
@@ -113,7 +114,18 @@ static func player(style: RacerStyle) -> Dictionary:
 	clip.emitting = false
 	root.add_child(clip)
 	var sh := _shadow(style, root, SIZE.player)
-	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": [sh], "cat": cat, "clip": clip}
+	# The boost's recharge ring, floating at blade-top height around the cat (the game sets its `fill`).
+	var cool := style.cool_ring()
+	var cq := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(1, 1)
+	cq.mesh = pm
+	cq.scale = Vector3(4.0, 1.0, 5.4)
+	cq.position = Vector3(0, 0.64, 0)
+	cq.material_override = cool
+	cq.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(cq)
+	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": [sh], "cat": cat, "clip": clip, "cool": cool}
 
 
 ## How hard a cat runs (MowCat.speed, 0..1) at a game speed in m/s: a walk at
@@ -125,7 +137,10 @@ static func gait(speed: float) -> float:
 ## Called every frame: the walk cycle follows the game speed (gradually), clippings fly while mowing.
 static func animate(p: Dictionary, delta: float, speed: float, braking: bool) -> void:
 	var cat: MowCat = p.cat
-	cat.speed = move_toward(cat.speed, gait(speed) * (0.6 if braking else 1.0), delta * 1.6)
+	if p.get("boost", false):      # boosting: a flat-out sprint
+		cat.speed = move_toward(cat.speed, 1.0, delta * 5.0)
+	else:
+		cat.speed = move_toward(cat.speed, gait(speed) * (0.6 if braking else 1.0), delta * 1.6)
 	cat.advance(delta)
 	var clip: CPUParticles3D = p.clip
 	clip.emitting = speed > 3.0 and (p.root as Node3D).position.y < 0.3
@@ -181,31 +196,19 @@ static func _set_range(n: Node, from: float, to: float) -> void:
 		_set_range(c, from, to)
 
 
-## The "it will move over if you honk" cue, sized to read from 30 m and more:
-## a big green gem on a thin beam above a cat that is asleep over its mower,
-## Zs, and a green ring on the ground. It pulses like a beacon (see tick) so it
-## cannot be mistaken for something to collect. The swath behind the cat is
-## tinted green by the world (RacerMeadow).
-static func mark_honkable(node: Node3D, kind: String, style: RacerStyle) -> void:
+## A sleepy cat (the game still calls these "honkable"): asleep over its mower,
+## sleep-walking slowly, with Zs over its head. There is no horn in this level
+## any more (the left wink is the boost), so the old green "honk me" gem is gone.
+static func mark_honkable(node: Node3D, _kind: String, style: RacerStyle) -> void:
 	var cue := Node3D.new()
 	node.add_child(cue)
-	var g := MowCat.solid(GREEN, {"amb": 1.0, "emit": 0.5, "tint": Vector3(1, 1, 1), "fog_range": Vector2(900.0, 5000.0)})
-	var gem := Node3D.new()
-	gem.position = Vector3(0, 5.0, CAT_Z)
-	cue.add_child(gem)
-	for q: float in [-1.0, 1.0]:
-		MowCat.part(gem, "cone5", g, Vector3(0, q * 0.6, 0), Vector3(1.4, 1.2, 1.4), Vector3(PI if q < 0.0 else 0.0, 0, 0))
-	MowCat.part(cue, "cyl6", g, Vector3(0, 3.1, CAT_Z), Vector3(0.08, 1.5, 0.08))
-	var ring := MowCat.part(cue, "torus", g, Vector3(0, 0.08, -0.2), Vector3(3.3, 0.3, 5.0))
-	for z: Array in [["z", Vector3(0.9, 2.5, CAT_Z), 0.34], ["Z", Vector3(1.4, 3.2, CAT_Z), 0.5]]:
-		var lab := style.label(z[0], z[2], Color(0.45, 1.0, 0.55), true)
+	for z: Array in [["z", Vector3(0.9, 2.5, CAT_Z), 0.34], ["Z", Vector3(1.4, 3.2, CAT_Z), 0.5], ["Z", Vector3(2.0, 4.1, CAT_Z), 0.7]]:
+		var lab := style.label(z[0], z[2], Color(0.92, 0.95, 1.0), true)
 		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		lab.position = z[1]
-		lab.visibility_range_end = 70.0
+		lab.visibility_range_end = 90.0
 		cue.add_child(lab)
 	node.set_meta("cue", cue)
-	node.set_meta("gem", gem)
-	node.set_meta("ring", ring)
 	_sleep(node.get_meta("cat"), 1.0)
 
 
@@ -224,15 +227,10 @@ static func tick(node: Node3D, t: Dictionary, delta: float, near: bool) -> void:
 	if node.has_meta("cue"):
 		var cue: Node3D = node.get_meta("cue")
 		cue.visible = asleep
-		if asleep:
-			var clock := Time.get_ticks_msec() / 1000.0
-			var gem: Node3D = node.get_meta("gem")
-			var beat := 0.5 + 0.5 * sin(clock * 5.0)
-			gem.scale = Vector3.ONE * (0.9 + 0.2 * beat)
-			gem.rotation.y = clock * 1.2
-			(node.get_meta("ring") as Node3D).scale = Vector3(3.3, 0.3, 5.0) * (0.92 + 0.16 * beat)
+		if asleep:      # the Zs drift up and down a little
+			cue.position.y = 0.12 * sin(Time.get_ticks_msec() / 1000.0 * 1.6 + node.position.x)
 		elif cat.tail_droop > 0.0:
-			_sleep(cat, move_toward(cat.tail_droop, 0.0, delta * 4.0))      # honked awake: it straightens up
+			_sleep(cat, move_toward(cat.tail_droop, 0.0, delta * 4.0))      # knocked awake: it straightens up
 	if not near:
 		return
 	var want := 0.0 if t.speed < 0.5 else (0.14 if asleep else gait(t.speed) + 0.12)

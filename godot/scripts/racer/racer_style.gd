@@ -435,8 +435,10 @@ func paint_spec() -> Dictionary:
 	return {}
 
 
-## Ink look: the leap's recharge ring (its own material; the game sets `fill` 0..1).
+## The recharge ring of the leap (ink look) or the boost (meadow look) (its own material; the game sets `fill` 0..1).
 func cool_ring() -> ShaderMaterial:
+	if id == "meadow":      # cream while it fills, gold when ready
+		return _sm("INK_COOL", {"ink": Color(0.96, 0.92, 0.78), "ready": Color(1.0, 0.78, 0.25)})
 	return _sm("INK_COOL", {})
 
 

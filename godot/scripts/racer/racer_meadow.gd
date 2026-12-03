@@ -38,6 +38,7 @@ var _cheer: Array = []
 var _closed: Array = []          # finished swaths: Vector4(lane, s0, s1, 0)
 var _my_lane := -2
 var _my_s0 := 0.0
+var _last_front := 0.0
 var _bed: ShaderMaterial
 
 
@@ -303,6 +304,12 @@ func tick(delta: float, g: Node) -> void:
 		_my_s0 = front - 0.6
 	var near: Array[Vector4] = []
 	var far: Array[Vector4] = []
+	var fresh: bool = _my_lane >= 0 and g.state == "race"      # is the mower in catnip nobody has cut yet?
+	if front > river.x - (27.0 if _my_lane == 3 else 1.0) and front < river.y + 1.0:
+		fresh = false      # the river, the dock
+	for c: Vector4 in _closed:
+		if fresh and int(c.x) == _my_lane and front > c.y and front < c.z:
+			fresh = false
 	if _my_lane >= 0:
 		near.append(Vector4(_my_lane, _my_s0, front, 0.0))
 	# Every traffic cat mows too. A cat that was already on its way when it came into view has a swath behind it.
@@ -323,11 +330,16 @@ func tick(delta: float, g: Node) -> void:
 			t["mow_lane"] = tl
 			t["mow_s0"] = s + cut - 0.6
 		if tl >= 0:
-			var c := Vector4(tl, t.mow_s0, s + cut, 1.0 if (t.honkable and not t.yielded) else 0.0)
+			var c := Vector4(tl, t.mow_s0, s + cut, 0.0)
+			if fresh and tl == _my_lane and front > c.y and front < c.z:
+				fresh = false
 			if c.z > dist - 35.0 and c.y < dist + NEAR + 10.0:
 				near.append(c)
 			else:
 				far.append(c)
+	if fresh and front - _last_front < 5.0:      # (a step, not a jump in distance)
+		mowed += maxf(0.0, front - _last_front)
+	_last_front = front
 	for i in range(_closed.size() - 1, -1, -1):
 		var c: Vector4 = _closed[i]
 		if c.z < dist - 40.0:

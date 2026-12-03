@@ -123,6 +123,13 @@ var leap_cool := 0.0
 var lwink_fired := false
 var obstacles: Array = []   # {s, depth, lanes, kind, hit, warned}
 var no_jump := false        # dev (--racer-nojump): the autopilot never leaps
+## Level 3: the left wink is a boost (RacerLevel `boost`: add m/s, time, cooldown, wink_s).
+var boost := {}
+var boost_t := 0.0          # seconds left of the current boost
+var boost_b := 0.0          # the speed it is adding right now
+var boost_cool := 0.0
+var boosts := 0
+var auto_clear := false     # (autopilot) nothing close ahead in our lane: a boost is safe
 var paint: MeshInstance3D   # the painted trail (looks with a paint_spec)
 var paint_mesh: ImmediateMesh
 var paint_pts: Array = []   # [s, x, pen down], newest first
@@ -218,6 +225,7 @@ func start(p_ctx) -> void:
 	JUMP_G = jump.get("gravity", JUMP_G)
 	has_ramp = L.get("ramp", true)
 	leap = L.get("leap", {})
+	boost = L.get("boost", {})
 	JUMP_G = leap.get("gravity", JUMP_G)
 	for o: Dictionary in L.get("obstacles", []):
 		var ob := o.duplicate()
@@ -441,6 +449,9 @@ func on_button(button: String, _hand: String) -> bool:
 	if button == "ax_button" and not leap.is_empty() and state == "race":
 		_leap()             # A / X = leap, for players without eyelid data
 		return true
+	if button == "ax_button" and not boost.is_empty() and state == "race":
+		_boost()
+		return true
 	return false
 
 
@@ -536,7 +547,8 @@ func _update_dashboard() -> void:
 		var gear_txt := "%d%s" % [gear + 1, " (wink R)" if manual else ""]
 		dash.set_text("%3d km/h    gear %s\n%.2f km left    %s    crashes %d" % [roundi(kmh), gear_txt, left / 1000.0, _fmt_time(race_t), crashes])
 	else:
-		dash.set_text("%3d km/h\n%.2f km left    %s    crashes %d" % [roundi(kmh), left / 1000.0, _fmt_time(race_t), crashes])
+		var count: String = ("    %s" % (str(L.text.count) % _thousands(city.mowed))) if L.text.has("count") else ""
+		dash.set_text("%3d km/h%s\n%.2f km left    %s    crashes %d" % [roundi(kmh), count, left / 1000.0, _fmt_time(race_t), crashes])
 	var frac := clampf((rpm - 1000.0) / 8000.0, 0.0, 1.0)
 	rpm_fill.scale = Vector3(maxf(frac, 0.001), 1, 1)
 	rpm_fill.position.x = -0.55 + 0.55 * frac
@@ -546,6 +558,16 @@ func _update_dashboard() -> void:
 	if not L.gears:      # no gears, no rev counter
 		rpm_fill.visible = false
 		dash.get_node("rpm_bg").visible = false
+
+
+## 12345.6 -> "12,345"
+static func _thousands(v: float) -> String:
+	var s := str(int(v))
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.substr(s.length() - 3) + out
+		s = s.substr(0, s.length() - 3)
+	return s + out
 
 
 static func _fmt_time(t: float) -> String:
@@ -658,12 +680,48 @@ func _eyes() -> void:
 			if lwink_t > float(leap.get("wink_s", 0.1)) and not lwink_fired and state == "race":
 				lwink_fired = true
 				_leap()
+		elif not boost.is_empty():
+			# Level 3: the left wink is the boost (once per wink).
+			if lwink_t > float(boost.get("wink_s", 0.1)) and not lwink_fired and state == "race":
+				lwink_fired = true
+				_boost()
 		elif lwink_t > 0.07 and honk_cool <= 0.0 and horn and state == "race":
 			honk_cool = HONK_COOL
 			_honk()
 	else:
 		lwink_t = 0.0
 		lwink_fired = false
+
+
+## Boost (level 3): a short burst of speed that eases out, then `cooldown` seconds (from its start) to recharge.
+func _boost() -> void:
+	if state != "race":
+		return
+	if boost_cool > 0.0:
+		_msg(L.text.get("boost_wait", "NOT YET"), 0.5, Color(0.75, 0.75, 0.8))
+		ctx.sfx.play("tick")
+		return
+	boosts += 1
+	boost_cool = boost.cooldown
+	boost_t = boost.time
+	boost_b = boost.add
+	speed += boost_b
+	_msg(L.text.get("boost", "BOOST!"), 0.7, Color(1.0, 0.85, 0.4))
+	_snd("boost")
+	print("[racer] boost #%d at %.0f m, %.0f km/h" % [boosts, dist, speed * 3.6])
+
+
+## The boost's extra speed fades (slowly at first, then quickly) and is taken back as it does.
+func _boost_tick(delta: float) -> void:
+	boost_cool = maxf(0.0, boost_cool - delta)
+	if boost_t > 0.0:
+		boost_t = maxf(0.0, boost_t - delta)
+		var u := 1.0 - boost_t / float(boost.time)
+		var b: float = float(boost.add) * (1.0 - u * u)
+		speed = maxf(0.0, speed + b - boost_b)
+		boost_b = b
+	if autopilot and state == "race" and boost_cool <= 0.0 and auto_clear and not airborne and not on_ramp and speed > 20.0:
+		_boost()
 
 
 ## Leap (level 2): a big jump that carries the koi over an obstacle (or a slow fish). It needs `cooldown` seconds to recharge.
@@ -779,6 +837,7 @@ func _auto_lane() -> int:
 		for i in 4:
 			if absf(t.x - LANES[i]) < 2.7 or (t.target >= 0 and t.target == i):
 				ttc[i] = minf(ttc[i], v)
+	auto_clear = ttc[cur] > 5.0
 	var d_train := track.jump_s - dist
 	var want_ramp := has_ramp and d_train > 0.0 and d_train < 600.0
 	auto_brake = false
@@ -871,6 +930,8 @@ func tick(delta: float) -> void:
 	if not obstacles.is_empty():
 		_obstacles(delta)
 	leap_cool = maxf(0.0, leap_cool - delta)
+	if not boost.is_empty():
+		_boost_tick(delta)
 	_place_world()
 	_update_traffic(delta)
 	_update_car_visuals(delta)
@@ -921,6 +982,8 @@ func _drive(delta: float) -> void:
 		_msg("FINISH!  %s" % _fmt_time(race_t), 3.0, Color(1, 0.85, 0.3))
 		ctx.sfx.play("win")
 		print("[racer] finish time=%.2f crashes=%d near=%d perfect=%d jumps=%d top=%d km/h" % [race_t, crashes, near_misses, perfect_shifts, jumps, roundi(top_speed * 3.6)])
+		if not boost.is_empty():
+			print("[racer] boosts=%d pickups=%d mowed=%d m" % [boosts, pickups, int(city.mowed)])
 
 
 func _steer(delta: float) -> void:
@@ -1278,11 +1341,19 @@ func _spawn_row(row: float) -> void:
 	var rng := trng
 	var p := clampf(row / race_len, 0.0, 1.0)
 	next_row = row + lerpf(80.0, 34.0, p) * rng.randf_range(0.8, 1.3)
+	# A level can thin its traffic out later on (RacerLevel `thin`): rows further apart, fewer per row. No extra draws.
+	var thin: Dictionary = L.get("thin", {})
+	var thin_k := 0.0
+	if not thin.is_empty() and p > float(thin.from):
+		thin_k = (p - float(thin.from)) / (1.0 - float(thin.from))
+		next_row = row + (next_row - row) * lerpf(thin.gap0, thin.gap1, thin_k)
 	var s := row + (CAR_Z - SPAWN_Z)
 	var z0 := CAR_Z - (s - dist)        # where that is relative to the car right now
 	var n := 1 + int(rng.randf() < 0.3 + p * 0.6) + int(rng.randf() < p * 0.45)   # 1..3, never all 4 lanes
 	var fork_l := rng.randi() % 2
 	var fork_r := 2 + rng.randi() % 2
+	if not thin.is_empty() and p > float(thin.from):
+		n = mini(n, thin.max1 if thin_k > float(thin.late) else thin.max0)
 	var cars := []
 	for i in 3:
 		cars.append([rng.randf(), rng.randf_range(-12.0, 12.0), rng.randf_range(20.0, 33.0), rng.randf(), rng.randf_range(-170.0, -70.0), rng.randf()])
@@ -1312,7 +1383,10 @@ func _spawn_row(row: float) -> void:
 			if r < float(kd[0]):
 				kind = kd[1]
 				break
-		var t := _add_traffic(kind, lanes[i], z0 + c[1], c[2], rng, false, c[5] < HONKABLE and L.get("horn", true))
+		var t := _add_traffic(kind, lanes[i], z0 + c[1], c[2], rng, false, c[5] < HONKABLE and (L.get("horn", true) or L.has("sleepers")))
+		if t.honkable and L.has("sleepers"):       # (level 3) no horn: these are just slow sleep-walkers
+			t.speed *= float(L.sleepers)
+			t.cruise = t.speed
 		if autopilot:
 			print("[racer] row %.1f: %s lane %d at s %.1f, %.1f m/s %s%s" % [row, kind, lanes[i], s + c[1], c[2], t.col.to_html(), " honkable" if t.honkable else ""])
 		if p > 0.25 and c[3] < 0.25:
@@ -1537,11 +1611,14 @@ func _crash(t: Dictionary) -> void:
 
 func _update_car_visuals(delta: float) -> void:
 	car.position = Vector3(car_x, car_y, CAR_Z)
+	car_p["boost"] = boost_t > 0.0
 	veh.animate(car_p, delta, speed, braking)
 	_draw_trail(delta)
 	_draw_paint()
 	if car_p.has("cool") and not leap.is_empty():      # the leap's recharge ring
 		(car_p.cool as ShaderMaterial).set_shader_parameter("fill", 1.0 - leap_cool / float(leap.cooldown))
+	elif car_p.has("cool") and not boost.is_empty():   # the boost's
+		(car_p.cool as ShaderMaterial).set_shader_parameter("fill", 1.0 - boost_cool / float(boost.cooldown))
 	var pitch := 0.0
 	if on_ramp:
 		pitch = atan2(RacerTrack.RAMP_H, RacerTrack.RAMP_START - RacerTrack.RAMP_END)
@@ -1654,6 +1731,8 @@ func _submit(who: String) -> void:
 	if who != "":
 		var entry := {"name": who, "time": snappedf(race_t, 0.01), "crashes": crashes, "total": snappedf(tot, 0.01),
 			"manual": manual, "horn": horn, "style": style.id, "date": Time.get_datetime_string_from_system(false, true)}
+		if L.text.has("count"):
+			entry["nip"] = int(city.mowed)
 		rank = RacerBoard.add(level, entry)
 		id = entry.id
 		print("[racer] leaderboard: %s %s -> rank #%d" % [who, RacerBoard.fmt(tot), rank])
@@ -1664,9 +1743,11 @@ func _submit(who: String) -> void:
 	var headline := "%s   %s" % [RacerBoard.fmt(tot), ("#%d" % rank) if rank > 0 else ""]
 	if crashes > 0:
 		headline += "\n%s + %d crash%s × 10 s" % [_fmt_time(race_t), crashes, "" if crashes == 1 else "es"]
-	var detail := "top %d km/h · %d near misses%s%s%s%s" % [roundi(top_speed * 3.6 * float(L.speed_scale)), near_misses,
+	var detail := "%stop %d km/h · %d near misses%s%s%s%s%s" % [(str(L.text.counted) % _thousands(city.mowed) + " · ") if L.text.has("counted") else "",
+		roundi(top_speed * 3.6 * float(L.speed_scale)), near_misses,
 		(" · %d perfect shifts" % perfect_shifts) if manual else "",
 		(" · %d %s" % [pickups, L.text.get("pickups", "boosts")]) if pickups > 0 else "",
+		(" · %d boost%s" % [boosts, "" if boosts == 1 else "s"]) if boosts > 0 else "",
 		((" · %d %s" % [jumps, L.text.jumps]) if L.text.has("jumps") else (" · %s" % L.text.jumped)) if jumps > 0 else "",
 		(" · %d %s%s" % [honks, L.text.honks, "" if honks == 1 else ("es" if level == 2 else "s")]) if horn and honks > 0 else ""]
 	ctx.finish_game(roundi(tot * 10.0), detail, {"headline": "LANE RACER  ·  LEVEL %d: %s\n%s" % [level, str(L.name).to_upper(), headline],

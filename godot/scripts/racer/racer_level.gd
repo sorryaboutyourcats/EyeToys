@@ -29,6 +29,9 @@ extends RefCounted
 ##   leap        {vy, gravity, cooldown, min_speed, clear, wink_s}: the left wink is a leap, not the horn
 ##   horn        false = no horn, no honkable traffic
 ##   board       leaderboard key (default "level<N>")
+##   thin        {from, gap0, gap1, max0, max1, late}: traffic thins out after `from` (0..1 of the course)
+##   boost       {add, time, cooldown, wink_s}: the left wink is a speed boost, not the horn
+##   sleepers    with `horn: false`: the would-be honkable share become slow sleep-walkers (speed factor)
 ##   live_traffic  true = the game calls vehicles.tick() for every traffic vehicle each frame
 ##   bell_every  seconds between warning bells before the jump
 
@@ -126,12 +129,21 @@ const DEFS := {
 		"speed_scale": 0.2,
 		"live_traffic": true,
 		"bell_every": 0.9,
-		"sound": {"engine": "mower", "bell": "chime", "horn": "quack", "honk": "bikebell", "cutoff": "meow", "jump": "hop", "land": "thump",
-			"bad": "yowl", "pickup": "sparkle"},
+		"board": "level3b",         # traffic thinned and the bell became a boost: a fresh leaderboard
+		"horn": false,              # the left wink is the boost here
+		"sleepers": 0.6,            # the share of cats that would be honkable are sleep-walkers at this share of their speed
+		# Traffic thins out: from 40 % of the course the rows are gap0 (rising to gap1 at the finish) times as far apart,
+		# with at most max0 cats per row, max1 after `late` (0..1 of that stretch).
+		"thin": {"from": 0.4, "gap0": 1.3, "gap1": 2.6, "max0": 2, "max1": 1, "late": 0.4},
+		# The boost: +add m/s that eases out over `time` seconds; `cooldown` seconds (from its start) before the next.
+		"boost": {"add": 12.0, "time": 1.5, "cooldown": 4.0, "wink_s": 0.1},
+		"sound": {"engine": "mower", "bell": "chime", "horn": "quack", "cutoff": "meow", "jump": "hop", "land": "thump",
+			"bad": "yowl", "pickup": "sparkle", "boost": "purrzoom"},
 		"text": {
-			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nThe path splits around a pond, then a river: take the DOCK in the right lane.",
-			"warn": "RIVER!  DOCK: RIGHT LANE", "gate": "FENCE!  DOCK = RIGHT LANE", "honk": "DING DING!", "jump": "HOP!",
-			"jumped": "hopped the river", "horn_on": "Bell: ON (wink LEFT eye)\nsleepy cats (green gem) move over", "horn_name": "Bell", "honks": "ring",
+			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST (desktop: H, controller: A / X); the ring around the cat turns gold when it is ready.\nFresh catnip you mow is counted.  The path splits around a pond, then a river: take the DOCK in the right lane.",
+			"warn": "RIVER!  DOCK: RIGHT LANE", "gate": "FENCE!  DOCK = RIGHT LANE", "jump": "HOP!",
+			"jumped": "hopped the river", "boost": "ZOOM!", "boost_wait": "NOT YET",
+			"count": "nip %s m", "counted": "%s m of catnip",
 			"pickup": "ZOOMIES!  ¢50", "pickups": "zoomies",
 		},
 		# Closer than the other levels: the cat is small. The cat sits about 29 degrees below the horizon and the pads
