@@ -37,6 +37,8 @@ extends RefCounted
 ##   sleepers    with `horn: false`: the would-be honkable share become slow sleep-walkers (speed factor)
 ##   calm        {until, gap, max}: sparser traffic for rows before distance `until`
 ##   turns       turning traffic at the course's `cross` streets (see level 1)
+##   rank        "time" (default: time + 10 s per crash) or "nip" (most catnip; `crash_nip` metres off per crash)
+##   hud         "count" = the race HUD shows only the level's count (catnip), big
 ##   live_traffic  true = the game calls vehicles.tick() for every traffic vehicle each frame
 ##   bell_every  seconds between warning bells before the jump
 
@@ -150,7 +152,10 @@ const DEFS := {
 		"speed_scale": 0.2,
 		"live_traffic": true,
 		"bell_every": 0.9,
-		"board": "level3c",         # the dock moved to the third lane and its lane is only cleared late: a fresh leaderboard
+		"board": "level3d",         # ranked by catnip now (baby catnip counts double): a fresh leaderboard
+		"rank": "nip",              # the leaderboard: most catnip first (ties: the faster time)
+		"crash_nip": 100,           # ... and every crash costs this many metres of catnip
+		"hud": "count",             # the race HUD is just the catnip count, big
 		"ramp_clear": 220.0,        # (as in level 1)
 		"ramp_evac": 340.0,
 		"horn": false,              # the left wink is the boost here
@@ -163,7 +168,7 @@ const DEFS := {
 		"sound": {"engine": "mower", "bell": "chime", "horn": "quack", "cutoff": "meow", "jump": "hop", "land": "thump",
 			"bad": "yowl", "pickup": "sparkle", "boost": "purrzoom", "count": "nip"},
 		"text": {
-			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST; the ring around the cat turns gold when it is ready.\nFresh catnip you mow is counted.  The path splits around a pond, then a river: take the DOCK in the THIRD lane (the signs point at it).",
+			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST; the ring around the cat turns gold when it is ready.\nMOST CATNIP WINS: fresh catnip counts once, the lime BABY catnip that grows back behind every mower counts DOUBLE.\nThe path splits around a pond, then a river: take the DOCK in the THIRD lane (the signs point at it).",
 			"warn": "RIVER!  DOCK: 3RD LANE", "gate": "FENCE!  DOCK = 3RD LANE", "jump": "HOP!",
 			"jumped": "hopped the river", "boost": "ZOOM!", "boost_wait": "NOT YET",
 			"count": "nip %s m", "counted": "%s m of catnip",
@@ -187,6 +192,8 @@ const DEFS := {
 			"nips": [Color(0.36, 0.56, 0.36), Color(0.3, 0.52, 0.46)], "flowers": [Color(0.56, 0.68, 0.42), Color(0.5, 0.68, 0.56)],
 			"rim": Color(0.2, 0.13, 0.0), "bed": 0.6, "zoom": Color(0.9, 0.86, 0.6),
 			"swath": [Color(0.6, 0.46, 0.32), Color(0.66, 0.51, 0.35)], "cue": Color(0.3, 1.0, 0.45),
+			# Baby catnip (regrown a second after any mower passed): lime with pink tips, the bed under it lighter.
+			"baby": Color(0.7, 0.92, 0.4), "baby_tip": Color(1.0, 0.62, 0.78), "baby_bed": Color(0.42, 0.52, 0.2),
 			"water": [Color(0.3, 0.5, 0.68), Color(0.36, 0.56, 0.72)], "foam": Color(0.9, 0.93, 0.95),
 			"tint": Vector3(1.1, 0.98, 0.84), "amb": 0.6, "sun": 0.55, "fog": Vector2(90.0, 650.0), "blade_fade": Vector2(40.0, 60.0),
 		},

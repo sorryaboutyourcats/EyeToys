@@ -114,6 +114,30 @@ static func player(style: RacerStyle) -> Dictionary:
 	clip.position = Vector3(0, 0.3, -CUT + 0.3)
 	clip.emitting = false
 	root.add_child(clip)
+	# Cutting baby catnip: the clippings take its colour, and a few pale sparkles rise.
+	var baby_mat := style.emit((RacerStyle.pal("baby") as Color).lerp(Color(1, 1, 1), 0.15))
+	var spark := CPUParticles3D.new()
+	var sm := BoxMesh.new()
+	sm.size = Vector3(0.09, 0.09, 0.09)
+	spark.mesh = sm
+	spark.material_override = style.emit(Color(1.0, 0.86, 0.94))
+	spark.amount = 14
+	spark.lifetime = 0.5
+	spark.local_coords = false
+	spark.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	spark.emission_box_extents = Vector3(0.7, 0.1, 0.3)
+	spark.direction = Vector3(0, 1, 0.3)
+	spark.spread = 25.0
+	spark.initial_velocity_min = 4.0
+	spark.initial_velocity_max = 7.0
+	spark.gravity = Vector3(0, -4.0, 14.0)
+	spark.angular_velocity_min = -300.0
+	spark.angular_velocity_max = 300.0
+	spark.scale_amount_min = 0.6
+	spark.scale_amount_max = 1.4
+	spark.position = Vector3(0, 0.5, -CUT + 0.3)
+	spark.emitting = false
+	root.add_child(spark)
 	var sh := _shadow(style, root, SIZE.player)
 	# The boost's recharge ring, floating at blade-top height around the cat (the game sets its `fill`).
 	var cool := style.cool_ring()
@@ -131,7 +155,8 @@ static func player(style: RacerStyle) -> Dictionary:
 	pop.alpha_cut = Label3D.ALPHA_CUT_DISABLED
 	pop.visible = false
 	root.add_child(pop)
-	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": [sh], "cat": cat, "clip": clip, "cool": cool, "pop": pop}
+	return {"root": root, "body": body, "mirror": null, "brake": brake, "ground_fx": [sh], "cat": cat, "clip": clip, "cool": cool, "pop": pop,
+		"spark": spark, "clip_mats": [clip.material_override, baby_mat]}
 
 
 ## How hard a cat runs (MowCat.speed, 0..1) at a game speed in m/s: a walk at
@@ -151,6 +176,9 @@ static func animate(p: Dictionary, delta: float, speed: float, braking: bool) ->
 	var clip: CPUParticles3D = p.clip
 	var cutting: bool = p.get("cutting", false) and speed > 3.0 and (p.root as Node3D).position.y < 0.3
 	clip.emitting = cutting
+	var baby: bool = cutting and p.get("cutting_baby", false)
+	clip.material_override = p.clip_mats[1 if baby else 0]
+	(p.spark as CPUParticles3D).emitting = baby
 	cat.mow_work = move_toward(cat.mow_work, 1.0 if cutting else 0.0, delta * 6.0)
 	# "+100" pops up over the mower every hundred metres of fresh catnip.
 	var pop: Label3D = p.pop

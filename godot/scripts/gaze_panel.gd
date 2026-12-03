@@ -30,6 +30,7 @@ func _init(p_size := Vector2(0.6, 0.3), text := "", font_size := 44, bg_color :=
 
 	label = Label3D.new()
 	label.text = text
+	label.font = UI.font()
 	label.font_size = font_size
 	label.pixel_size = 0.0015
 	label.width = size.x / label.pixel_size * 0.92
@@ -45,6 +46,26 @@ func _init(p_size := Vector2(0.6, 0.3), text := "", font_size := 44, bg_color :=
 	ring = DwellRing.new(0.05)
 	ring.position = Vector3(size.x / 2.0 - 0.06, size.y / 2.0 - 0.06, 0.006)
 	add_child(ring)
+
+
+## Fill the card with a picture and move the text into a caption strip along the top.
+func set_image(tex: Texture2D) -> void:
+	if tex == null:
+		return
+	var strip := 0.085
+	var img := MeshInstance3D.new()
+	var q := QuadMesh.new()
+	q.size = Vector2(size.x - 0.03, size.y - strip - 0.02)
+	img.mesh = q
+	var m := UI.unshaded(Color(1, 1, 1), false, false)
+	m.albedo_texture = tex
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	img.material_override = m
+	img.position = Vector3(0, -strip * 0.5 + 0.005, 0.002)
+	add_child(img)
+	label.position = Vector3(-size.x * 0.5 + 0.03, size.y * 0.5 - strip * 0.5 - 0.004, 0.003)      # (left-aligned text starts at the node)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	ring.position = Vector3(size.x / 2.0 - 0.06, size.y / 2.0 - strip - 0.07, 0.006)
 
 
 func set_text(t: String) -> void:

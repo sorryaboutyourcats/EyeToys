@@ -33,6 +33,7 @@ const MEADOW := {
 	"nips": [Color(0.36, 0.56, 0.36), Color(0.3, 0.52, 0.46)], "flowers": [Color(0.56, 0.68, 0.42), Color(0.5, 0.68, 0.56)],
 	"rim": Color(0.2, 0.13, 0.0), "bed": 0.6, "zoom": Color(0.9, 0.86, 0.6),
 	"swath": [Color(0.6, 0.46, 0.32), Color(0.66, 0.51, 0.35)], "cue": Color(0.3, 1.0, 0.45),
+	"baby": Color(0.7, 0.92, 0.4), "baby_tip": Color(1.0, 0.62, 0.78), "baby_bed": Color(0.42, 0.52, 0.2),
 	"water": [Color(0.3, 0.5, 0.68), Color(0.36, 0.56, 0.72)], "foam": Color(0.9, 0.93, 0.95),
 	"tint": Vector3(1.1, 0.98, 0.84), "amb": 0.6, "sun": 0.55, "fog": Vector2(90.0, 650.0), "blade_fade": Vector2(40.0, 60.0),
 }
@@ -349,9 +350,9 @@ func meadow(kind: String, params := {}) -> ShaderMaterial:
 				var b: Color = (grass[0] as Color).lerp(n, 0.3) * float(pal("bed"))
 				b.a = 1.0
 				beds.append(b)
-			p.merge({"bed_a": beds[0], "bed_b": beds[1], "sw1": sw[0], "sw2": sw[1], "cue": pal("cue")})
+			p.merge({"bed_a": beds[0], "bed_b": beds[1], "sw1": sw[0], "sw2": sw[1], "cue": pal("cue"), "baby_bed": pal("baby_bed")})
 		"catnip":
-			p.merge({"rim": pal("rim"), "zoom_col": pal("zoom"), "fade": pal("blade_fade")})
+			p.merge({"rim": pal("rim"), "zoom_col": pal("zoom"), "fade": pal("blade_fade"), "baby": pal("baby"), "baby_tip": pal("baby_tip")})
 		"water":
 			var w: Array = pal("water")
 			p.merge({"c_a": w[0], "c_b": w[1], "c_foam": pal("foam")})

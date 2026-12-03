@@ -3,24 +3,31 @@ extends Node3D
 ## game manager, HUD, and splat backgrounds.
 ##
 ## Headset: look at a card for 1 s (or look + trigger) to select. Grip = menu.
+## Menu ("EyeToys"): pages main / tests / options, plus a "calibrate first?" prompt. All text uses UI.font().
 ## Desktop (no headset): mouse = gaze, click = select, A/D = turn, Esc = menu,
 ## C = cursor on/off, B = next background.
 
-## Main page: the polished games plus utilities. Everything else lives under "Archive".
+## Main page: the polished games plus Calibrate. The "Tests" page holds the earlier experiments.
+## HIDDEN_GAMES are not on any page (still startable with --start=<id>, still in the autotest).
 const MAIN_GAMES := [
 	preload("res://scripts/games/lane_racer.gd"),
 	preload("res://scripts/games/funny_face.gd"),
 	preload("res://scripts/games/calibrate.gd"),
 ]
-const ARCHIVE_GAMES := [
-	preload("res://scripts/games/beat_tunnel.gd"),
+const TEST_GAMES := [
 	preload("res://scripts/games/gaze_test.gd"),
 	preload("res://scripts/games/orb_pop.gd"),
 	preload("res://scripts/games/fire_ice.gd"),
 	preload("res://scripts/games/stare_bloom.gd"),
+]
+const HIDDEN_GAMES := [
+	preload("res://scripts/games/beat_tunnel.gd"),
 	preload("res://scripts/games/eye_reader.gd"),
 ]
-var GAMES: Array = MAIN_GAMES + ARCHIVE_GAMES
+## Starting one of these never asks "calibrate first?".
+const NO_CALIB_PROMPT := ["calibrate", "gazetest"]
+const SETUP_COLOR := Color(0.04, 0.34, 0.36, 0.92)      # the Calibrate card: setup, not a game
+var GAMES: Array = MAIN_GAMES + TEST_GAMES + HIDDEN_GAMES
 
 var gaze: Gaze
 var sfx: Sfx
@@ -28,8 +35,9 @@ var controllers := {}  # "left_hand"/"right_hand" -> XRController3D
 var backgrounds: SplatBackgrounds
 var environment: Environment
 var osc: OscReceiver           # shared: SteamVR eyelid data over OSC (one listener for all games)
-var menu_main: Node3D
-var menu_archive: Node3D
+var pages := {}                # "main" | "tests" | "options" | "prompt" -> Node3D
+var calib_asked := false       # the "calibrate first?" prompt was answered (or must not be shown) this session
+var prompt_game: GDScript = null
 var _env_defaults := {}
 var passthrough_active := false
 var xr_interface: XRInterface
@@ -71,6 +79,9 @@ var autotest := false
 
 func _ready() -> void:
 	autotest = "--autotest" in OS.get_cmdline_user_args()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--start=") or arg == "--autotest":
+			calib_asked = true      # dev runs go straight in
 	gaze = Gaze.new()
 	add_child(gaze)
 	sfx = Sfx.new()
@@ -345,86 +356,102 @@ func _build_menu() -> void:
 	add_child(menu)
 	result_root = Node3D.new()
 	add_child(result_root)
+	var eye := Vector3(0, 1.6, 0)
 
-	var title := GazePanel.new(Vector2(1.6, 0.3), "EYE GAMES\nLook at a card for 1 second (or look + trigger)", 44, Color(0, 0, 0, 0))
-	title.position = Vector3(0, 2.2, -2.2)
+	var title := GazePanel.new(Vector2(1.6, 0.26), "EyeToys", 110, Color(0, 0, 0, 0))
+	title.position = Vector3(0, 2.14, -2.2)
 	menu.add_child(title)
 
-	status_panel = GazePanel.new(Vector2(1.2, 0.11), "", 30, Color(0.04, 0.05, 0.07, 0.6))
-	status_panel.position = Vector3(0, 1.96, -2.2)
+	# Below the buttons: which gaze source is in use.
+	status_panel = GazePanel.new(Vector2(1.0, 0.07), "", 22, Color(0, 0, 0, 0))
+	status_panel.position = Vector3(0, 0.95, -2.1)
 	menu.add_child(status_panel)
+	status_panel.look_at(eye, Vector3.UP, true)
 
-	# Two pages: main (Lane Racer, Funny Face, Calibrate, Archive) and archive
-	# (four slightly smaller cards per row, so six games + Back still fit).
-	# Cards stay within about ±20° so the eyes reach them without turning.
-	menu_main = Node3D.new()
-	menu.add_child(menu_main)
-	menu_archive = Node3D.new()
-	menu.add_child(menu_archive)
-	menu_archive.visible = false
+	for id: String in ["main", "tests", "options", "prompt"]:
+		var page := Node3D.new()
+		page.visible = id == "main"
+		menu.add_child(page)
+		pages[id] = page
 
-	var main_rows := [MAIN_GAMES.slice(0, 2), MAIN_GAMES.slice(2)]
-	for r in main_rows.size():
-		var row: Array = main_rows[r]
-		var n := row.size() + (1 if r == 1 else 0)   # second row also holds the Archive card
-		for i in row.size():
-			var g: GDScript = row[i]
-			var card := GazePanel.new(Vector2(0.64, 0.4), "", 26)
-			card.position = Vector3((i - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
-			card.set_meta("game", g)
-			_add_card(menu_main, card, 1.0, start_game.bind(g))
-			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
-		if r == 1:
-			var arch := GazePanel.new(Vector2(0.64, 0.4), "Archive\n\nEarlier experiments:\nBeat Tunnel, Gaze Test, Orb Pop,\nFire & Ice, Stare Bloom, Eye Reader", 26)
-			arch.position = Vector3((n - 1 - (n - 1) / 2.0) * 0.7, 1.6 - r * 0.46, -2.15)
-			_add_card(menu_main, arch, 1.0, func(): _show_page("archive"))
-			arch.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+	# Main page: the games (name + screenshot), then Calibrate / Tests / Options. Cards stay within about
+	# +-20 degrees so the eyes reach them without turning.
+	var games: Array = [MAIN_GAMES[0], MAIN_GAMES[1]]
+	for i in games.size():
+		_game_card(pages.main, games[i], Vector2(0.68, 0.5), Vector3((i - 0.5) * 0.74, 1.66, -2.15))
+	var calib := GazePanel.new(Vector2(0.46, 0.2), "Calibrate", 40, SETUP_COLOR)
+	calib.position = Vector3(-0.52, 1.22, -2.15)
+	_add_card(pages.main, calib, 1.0, start_game.bind(MAIN_GAMES[2]))
+	var tests := GazePanel.new(Vector2(0.46, 0.2), "Tests", 40)
+	tests.position = Vector3(0, 1.22, -2.15)
+	_add_card(pages.main, tests, 1.0, func(): _show_page("tests"))
+	var options := GazePanel.new(Vector2(0.46, 0.2), "Options", 40)
+	options.position = Vector3(0.52, 1.22, -2.15)
+	_add_card(pages.main, options, 1.0, func(): _show_page("options"))
 
-	var arch_rows := [ARCHIVE_GAMES.slice(0, 4), ARCHIVE_GAMES.slice(4)]
-	for r in arch_rows.size():
-		var row: Array = arch_rows[r]
-		var n := row.size() + (1 if r == 1 else 0)
-		for i in row.size():
-			var g: GDScript = row[i]
-			var card := GazePanel.new(Vector2(0.52, 0.4), "", 21)
-			card.position = Vector3((i - (n - 1) / 2.0) * 0.56, 1.6 - r * 0.46, -2.15)
-			card.set_meta("game", g)
-			_add_card(menu_archive, card, 1.0, start_game.bind(g))
-			card.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
-		if r == 1:
-			var back := GazePanel.new(Vector2(0.52, 0.4), "< Back", 40)
-			back.position = Vector3((n - 1 - (n - 1) / 2.0) * 0.56, 1.6 - r * 0.46, -2.15)
-			_add_card(menu_archive, back, 0.8, func(): _show_page("main"))
-			back.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+	# Tests page: the earlier experiments, the same way.
+	for i in TEST_GAMES.size():
+		_game_card(pages.tests, TEST_GAMES[i], Vector2(0.52, 0.42), Vector3((i - (TEST_GAMES.size() - 1) / 2.0) * 0.56, 1.66, -2.15))
+	var back := GazePanel.new(Vector2(0.46, 0.2), "< Back", 40)
+	back.position = Vector3(0, 1.22, -2.15)
+	_add_card(pages.tests, back, 0.8, func(): _show_page("main"))
 
+	# Options page. (The Background option is hidden: `bg_card` stays null; B still cycles on desktop.)
 	var toggles := []
-	bg_card = GazePanel.new(Vector2(0.44, 0.15), "Background:\nnone", 26)
-	toggles.append([bg_card, func(): backgrounds.cycle()])
-	var cursor_card := GazePanel.new(Vector2(0.44, 0.15), "Cursor: ON", 26)
+	var cursor_card := GazePanel.new(Vector2(0.5, 0.2), "Cursor: ON", 34)
 	toggles.append([cursor_card, func():
 		cursor_on = not cursor_on
 		cursor_card.set_text("Cursor: %s" % ("ON" if cursor_on else "OFF"))])
-	var gaze_card := GazePanel.new(Vector2(0.44, 0.15), "Gaze: auto", 26)
+	var gaze_card := GazePanel.new(Vector2(0.5, 0.2), "Gaze: auto", 34)
 	toggles.append([gaze_card, func():
 		gaze.force_head = not gaze.force_head
 		print("[gaze] force_head=", gaze.force_head)
 		gaze_card.set_text("Gaze: %s" % ("HEAD (forced)" if gaze.force_head else "auto"))])
-	calib_card = GazePanel.new(Vector2(0.44, 0.15), "", 26)
+	calib_card = GazePanel.new(Vector2(0.5, 0.2), "", 30)
 	toggles.append([calib_card, func():
 		gaze.calib_enabled = not gaze.calib_enabled
 		print("[calib] enabled=", gaze.calib_enabled)
 		_refresh_calib_card()])
 	for i in toggles.size():
 		var c: GazePanel = toggles[i][0]
-		c.position = Vector3((i - (toggles.size() - 1) / 2.0) * 0.5, 0.8, -2.0)
-		_add_card(menu, c, 0.8, toggles[i][1])
-		c.look_at(Vector3(0, 1.6, 0), Vector3.UP, true)
+		c.position = Vector3((i - (toggles.size() - 1) / 2.0) * 0.56, 1.66, -2.15)
+		_add_card(pages.options, c, 0.8, toggles[i][1])
+	var back2 := GazePanel.new(Vector2(0.46, 0.2), "< Back", 40)
+	back2.position = Vector3(0, 1.22, -2.15)
+	_add_card(pages.options, back2, 0.8, func(): _show_page("main"))
+
+	# "Calibrate first?": shown once when a game is started without a saved calibration.
+	var ask := GazePanel.new(Vector2(1.1, 0.3), "You haven't calibrated yet.\nCalibrate now?", 44)
+	ask.position = Vector3(0, 1.74, -2.15)
+	pages.prompt.add_child(ask)
+	var yes := GazePanel.new(Vector2(0.5, 0.22), "Calibrate", 40, SETUP_COLOR)
+	yes.position = Vector3(-0.3, 1.34, -2.15)
+	_add_card(pages.prompt, yes, 1.0, func(): start_game(MAIN_GAMES[2]))
+	var no := GazePanel.new(Vector2(0.5, 0.22), "Play anyway", 40)
+	no.position = Vector3(0.3, 1.34, -2.15)
+	_add_card(pages.prompt, no, 1.0, func():
+		calib_asked = true
+		start_game(prompt_game))
+
+	for id: String in pages:
+		for c in (pages[id] as Node3D).get_children():
+			(c as Node3D).look_at(eye, Vector3.UP, true)
 	_refresh_calib_card()
 
 
+## A game's card: its name and a screenshot (assets/thumbs/<id>.png), nothing else.
+func _game_card(page: Node3D, g: GDScript, card_size: Vector2, pos: Vector3) -> void:
+	var card := GazePanel.new(card_size, g.TITLE, 40 if card_size.x > 0.6 else 32)
+	card.position = pos
+	var thumb := "res://assets/thumbs/%s.png" % g.ID
+	if ResourceLoader.exists(thumb):
+		card.set_image(load(thumb))
+	_add_card(page, card, 1.0, start_game.bind(g))
+
+
 func _show_page(page: String) -> void:
-	menu_main.visible = page == "main"
-	menu_archive.visible = page == "archive"
+	for id: String in pages:
+		(pages[id] as Node3D).visible = id == page
 	_reset_cards(0.4)
 
 
@@ -454,18 +481,6 @@ func remove_card(card: GazePanel) -> void:
 		card.queue_free()
 
 
-func _refresh_game_cards() -> void:
-	for c in cards:
-		if c.has_meta("game"):
-			var g: GDScript = c.get_meta("game")
-			var endless: bool = g.get_script_constant_map().get("ENDLESS", false)
-			var best_line := "" if endless else "\nbest: %d" % UI.get_best(g.ID)
-			if g.get_script_constant_map().get("CUSTOM_BEST", false):
-				best_line = "\n" + str(g.call("menu_best"))      # e.g. a time instead of points
-			c.set_text("%s\n%s%s" % [g.TITLE, g.BLURB, best_line])
-	_refresh_calib_card()
-
-
 func _face_player(group: Node3D) -> void:
 	group.position = Vector3(gaze.head_origin.x, 0, gaze.head_origin.z)
 	group.rotation = Vector3(0, UI.yaw_of(gaze.head_dir), 0)
@@ -476,9 +491,8 @@ func show_menu() -> void:
 	mode = "menu"
 	menu.visible = true
 	hud.visible = false
-	_refresh_game_cards()
-	if current_game == null or current_game in MAIN_GAMES:
-		_show_page("main")
+	_refresh_calib_card()
+	_show_page("tests" if current_game in TEST_GAMES else "main")
 	_face_player(menu)
 	_reset_cards(0.6)
 
@@ -498,6 +512,15 @@ func _reset_card(c: GazePanel, delay: float) -> void:
 # ---------------------------------------------------------------- games
 
 func start_game(g: GDScript) -> void:
+	# No saved calibration yet: ask once per session before the first game (not for Calibrate / Gaze Test).
+	if not calib_asked and not gaze.has_calibration() and not g.ID in NO_CALIB_PROMPT:
+		prompt_game = g
+		_clear_game()
+		mode = "menu"
+		menu.visible = true
+		_show_page("prompt")
+		print("[menu] no calibration yet: asking before %s" % g.ID)
+		return
 	_clear_game()
 	print("[game] start %s (gaze source: %s)" % [g.ID, gaze.source])
 	sfx.play("start")

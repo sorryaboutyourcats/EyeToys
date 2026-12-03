@@ -702,6 +702,9 @@ uniform vec3 bed_b : source_color = vec3(0.19, 0.25, 0.17);
 uniform vec3 sw1 : source_color = vec3(0.6, 0.46, 0.32);
 uniform vec3 sw2 : source_color = vec3(0.66, 0.51, 0.35);
 uniform vec3 cue : source_color = vec3(0.3, 1.0, 0.45);
+uniform vec4 bare[24];                        // (lane, grown again from, bare from, the mower's cut line)
+uniform int n_bare = 0;
+uniform vec3 baby_bed : source_color = vec3(0.4, 0.5, 0.2);
 uniform vec2 gap = vec2(-1.0, -1.0);          // no bed between these distances (the river)
 uniform vec3 fog_col : source_color = vec3(1.0, 0.85, 0.66);
 uniform vec2 fog_range = vec2(90.0, 650.0);
@@ -725,10 +728,17 @@ void fragment() {
 		for (int i = 0; i < n_cuts; i++) {
 			vec4 c = cuts[i];
 			if (abs(c.x - UV2.x) < 0.5 && s > c.y && s < c.z) {
+				// mowed some time ago: baby catnip has grown back (far away the bed is all you see of it)
+				col = mix(col, baby_bed * (0.96 + 0.1 * n), edge);
+				break;
+			}
+		}
+		// just mowed (the second behind every mower): brown earth, fading as the baby catnip comes up
+		for (int i = 0; i < n_bare; i++) {
+			vec4 b = bare[i];
+			if (abs(b.x - UV2.x) < 0.5 && s > b.y && s < b.w) {
 				vec3 sw = mix(sw1, sw2, clamp(n * 0.5 + vn(UV * 0.5) * 0.6, 0.0, 1.0));
-				// behind a sleepy (honkable) cat the swath is tinted green
-				if (c.w > 0.5) sw = mix(sw, cue, 0.42 * smoothstep(c.z - 24.0, c.z - 16.0, s));
-				col = mix(col, sw, edge);
+				col = mix(col, sw, edge * smoothstep(b.y, b.z, s));
 				break;
 			}
 		}
@@ -750,6 +760,11 @@ shader_type spatial;
 render_mode unshaded;
 uniform vec4 cuts[64];
 uniform int n_cuts = 0;
+uniform vec4 bare[24];
+uniform int n_bare = 0;
+uniform vec3 baby : source_color = vec3(0.7, 0.92, 0.4);
+uniform vec3 baby_tip : source_color = vec3(1.0, 0.62, 0.78);
+uniform float baby_h = 0.55;
 uniform float lane = 0.0;
 uniform float base_s = 0.0;
 uniform vec2 hole = vec2(-1.0, -1.0);
@@ -765,6 +780,7 @@ uniform vec2 fog_range = vec2(90.0, 650.0);
 varying vec3 wp;
 varying vec3 wn;
 varying float h;
+varying float bb;
 varying vec3 ic;
 void vertex() {
 	vec3 o = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -772,11 +788,17 @@ void vertex() {
 	h = UV.y;
 	float k = 1.0 - smoothstep(fade.x, fade.y, length(o - CAMERA_POSITION_WORLD));
 	if (s > hole.x && s < hole.y) k = 0.0;
+	bb = 0.0;
 	if (abs(INSTANCE_CUSTOM.y) < swath_hw) {
 		for (int i = 0; i < n_cuts; i++) {
 			vec4 c = cuts[i];
-			if (abs(c.x - lane) < 0.5 && s > c.y && s < c.z) { k = 0.0; break; }
+			if (abs(c.x - lane) < 0.5 && s > c.y && s < c.z) { bb = 1.0; break; }      // mowed before: baby catnip
 		}
+		for (int i = 0; i < n_bare; i++) {
+			vec4 b = bare[i];      // just mowed: nothing yet, then it grows in
+			if (abs(b.x - lane) < 0.5 && s > b.y && s < b.w) { k *= 1.0 - smoothstep(b.y, b.z, s); break; }
+		}
+		k *= mix(1.0, baby_h, bb);
 	}
 	VERTEX = k > 0.01 ? vec3(VERTEX.x, VERTEX.y * k, VERTEX.z) : vec3(0.0);
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -784,13 +806,14 @@ void vertex() {
 	bool tall = UV.x > 0.5;
 	ic = (tall && INSTANCE_CUSTOM.z > 0.5) ? flower : nip;
 	if (s > zoom.x && s < zoom.y) ic = tall ? mix(zoom_col, vec3(1.0), 0.2) : mix(nip, zoom_col, 0.62);
+	if (bb > 0.5) ic = tall ? baby_tip : baby;
 	ic *= COLOR.r;
 }
 void fragment() {
 	vec3 n = normalize(wn);
 	float side = n.y > 0.5 ? 1.1 : (0.92 + 0.06 * n.x - 0.05 * n.z);
-	vec3 col = ic * mix(0.6, 1.06, h) * side;
-	col += rim * smoothstep(0.6, 1.0, h) * (n.y > 0.5 ? 1.0 : 0.35);
+	vec3 col = ic * mix(mix(0.6, 0.8, bb), 1.06, h) * side;
+	col += rim * (1.0 - bb) * smoothstep(0.6, 1.0, h) * (n.y > 0.5 ? 1.0 : 0.35);
 	float dist = length(wp - CAMERA_POSITION_WORLD);
 	ALBEDO = mix(col, fog_col, smoothstep(fog_range.x, fog_range.y, dist));
 }

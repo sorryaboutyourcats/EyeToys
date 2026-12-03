@@ -30,6 +30,33 @@ static func place(center: Vector3, base_yaw: float, yaw_deg: float, pitch_deg: f
 	return center + Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)) * dist
 
 
+static var _font: Font = null
+
+## The one font for every panel, card and HUD: Comic Sans where the system has it (or a look-alike), else
+## the bundled Comic Neue (assets/fonts, SIL Open Font License). Comic Sans itself cannot be bundled.
+static func font() -> Font:
+	if _font == null:
+		var names := PackedStringArray(["Comic Sans MS", "Comic Sans", "Comic Neue", "Chalkboard SE", "Comic Relief"])
+		var bundled: Font = null
+		if ResourceLoader.exists("res://assets/fonts/ComicNeue-Bold.ttf"):
+			bundled = load("res://assets/fonts/ComicNeue-Bold.ttf")
+		var installed := false
+		for n in names:
+			var path := OS.get_system_font_path(n)
+			installed = installed or (path != "" and (path.to_lower().contains("comic") or path.to_lower().contains("chalk")))
+		if installed or bundled == null:
+			var sf := SystemFont.new()
+			sf.font_names = names
+			sf.font_weight = 700
+			if bundled != null:
+				sf.fallbacks = [bundled]
+			_font = sf
+		else:
+			_font = bundled
+		print("[ui] font: %s" % ("system Comic Sans (or a look-alike)" if installed else ("bundled Comic Neue" if bundled != null else "system default")))
+	return _font
+
+
 static var _best: ConfigFile = null
 
 static func get_best(id: String) -> int:
