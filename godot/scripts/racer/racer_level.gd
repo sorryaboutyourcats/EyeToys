@@ -35,6 +35,8 @@ extends RefCounted
 ##   thin        {from, gap0, gap1, max0, max1, late}: traffic thins out after `from` (0..1 of the course)
 ##   boost       {add, time, cooldown, wink_s}: the left wink is a speed boost, not the horn
 ##   sleepers    with `horn: false`: the would-be honkable share become slow sleep-walkers (speed factor)
+##   calm        {until, gap, max}: sparser traffic for rows before distance `until`
+##   turns       turning traffic at the course's `cross` streets (see level 1)
 ##   live_traffic  true = the game calls vehicles.tick() for every traffic vehicle each frame
 ##   bell_every  seconds between warning bells before the jump
 
@@ -44,7 +46,8 @@ const SETTING := "level"
 const DEFS := {
 	1: {
 		"name": "City",
-		"course": {},
+		# Cross streets: side roads that traffic turns off into. None in the fork (1020-1580) or at the crossing (2400).
+		"course": {"cross": [190.0, 500.0, 760.0, 1700.0, 1960.0, 2100.0, 2650.0, 2880.0, 3100.0]},
 		"race_len": 3300.0,
 		"traffic_seed": 1001,
 		"queue_seed": 2002,
@@ -53,7 +56,15 @@ const DEFS := {
 		"styles": ["cel", "ps1", "rain"],
 		"default_style": "rain",
 		"gears": true,
-		"board": "level1b",         # the ramp lane is no longer empty for a kilometre: a fresh leaderboard
+		"board": "level1c",         # cross streets, turning traffic and fewer cars before the ramp: a fresh leaderboard
+		# Fewer cars before the train crossing: rows `gap` times as far apart and at most `max` cars per row until `until`.
+		"calm": {"until": 2400.0, "gap": 1.7, "max": 2},
+		# Turning traffic. Each car draws two numbers when it is spawned, one for each of the next two cross streets:
+		# it turns off there if the number is under `p`, or, at a cross street in the last `zone` metres before
+		# the jump, under `p_right` (lanes 2-3, which turn right) / `p_left` (lanes 0-1). So the right lanes empty
+		# out before the ramp. Turning cars signal from `signal` m, slow to `speed` m/s over the last `slow` m.
+		"turns": {"p": 0.22, "zone": 520.0, "p_right": 0.85, "p_left": 0.45, "signal": 150.0, "slow": 32.0, "speed": 13.0},
+		"ramp_warn": 400.0,         # (autopilot) it heads for the ramp lane from the "400 m" sign
 		# The ramp lane is only kept clear for the last stretch: 220 m is 2.4 s at top speed (3.7 s at 60 m/s), just
 		# before the "200 m" sign, and traffic starts leaving it 120 m earlier. Before that it has traffic like any lane.
 		"ramp_clear": 220.0,

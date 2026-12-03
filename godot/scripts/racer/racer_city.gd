@@ -16,6 +16,8 @@ const NEON := [Color(1.0, 0.15, 0.6), Color(0.1, 0.9, 1.0), Color(1.0, 0.85, 0.1
 const SHOPS := ["NOODLE HAUS", "KITE RECORDS", "24H MART", "PIXEL PAWN", "LUNA DINER", "VOLT GARAGE", "TOKI ARCADE", "MOTH CAFE", "ZEPHYR TIRES", "ORBIT LAUNDRY", "BYTE BURGER", "RAMEN 88", "GECKO GYM", "PAPAYA BAR", "COMET COMICS", "SODA & VINYL"]
 const BLADES := ["HOTEL", "BAR", "ARCADE", "SUSHI", "KARAOKE", "PAWN", "DINER", "CLUB 9", "TATTOO", "OPEN"]
 const BILLBOARDS := [["ZAP! COLA", "taste the lightning"], ["HYPERION TIRES", "grip the night"], ["DRIFT FM 99.9", "all night radio"], ["GLOW GUM", "chew bright"], ["MOONBEAM MOTEL", "vacancy"], ["KOI AIRLINES", "fly tonight"]]
+const CROSS_HW := 7.0            # half the gap a cross street leaves between the buildings
+const CROSS_LEN := 62.0          # how far a side street runs before a block closes the view
 const TRAIN_CARS := 14
 const TRAIN_PITCH := 16.0
 
@@ -56,7 +58,7 @@ func _plan() -> void:
 			if rng.randf() < 0.2:
 				h = rng.randf_range(45.0, 70.0)
 			var gap := 0.0 if rng.randf() < 0.6 else rng.randf_range(2.0, 5.0)
-			if absf(s + d * 0.5 - track.jump_s) > d * 0.5 + 10.0:
+			if absf(s + d * 0.5 - track.jump_s) > d * 0.5 + 10.0 and not in_cross(s + d * 0.5, d * 0.5 + CROSS_HW):
 				_bld[side].append({"s": s + d * 0.5, "d": d, "w": rng.randf_range(12.0, 20.0), "h": h, "i": i})
 			i += 1
 			s += d + gap
@@ -70,7 +72,6 @@ func _plan() -> void:
 
 	_features = [
 		[40.0, "start", null],
-		[190.0, "light", null], [760.0, "light", null], [1960.0, "light", null], [2880.0, "light", null],
 		[440.0, "gantry", [["HARBOR TUNNEL", "keep left"], ["DOWNTOWN", "2 km"], ["NEON DISTRICT", "exit 7"]]],
 		[1800.0, "gantry", [["STADIUM", "next exit"], ["OLD TOWN", "1 km"], ["AIRPORT", "exit 12"]]],
 		[race_len - 500.0, "gantry", [["RIVERSIDE", "keep left"], ["FINISH", "500 m"], ["NIGHT MARKET", "exit 15"]]],
@@ -81,10 +82,15 @@ func _plan() -> void:
 		[620.0, "bridge", null], [race_len - 280.0, "bridge", null],
 		[race_len, "finish", null],
 	]
+	if track.cross.is_empty():      # (no side streets: just the four traffic lights)
+		for ls: float in [190.0, 760.0, 1960.0, 2880.0]:
+			_features.append([ls, "light", null])
+	for ci in track.cross.size():
+		_features.append([track.cross[ci], "cross", ci])
 	var st := 70.0
 	var k := 0
 	while st < track.total:
-		if absf(st - track.jump_s) > 60.0:
+		if absf(st - track.jump_s) > 60.0 and not in_cross(st, 10.0):
 			_features.append([st, "steam", [0.0, -3.6, 3.6, 12.6, -12.6][k % 5]])
 		k += 1
 		st += 170.0 + (k % 3) * 45.0
@@ -114,6 +120,14 @@ func set_obstacles(a: Array) -> void:
 ## Called every frame with the game (level 3 keeps its mowing up to date here).
 func tick(_delta: float, _game: Node) -> void:
 	pass
+
+
+## True if s is within `margin` metres of the middle of a cross street.
+func in_cross(s: float, margin: float) -> bool:
+	for c: float in track.cross:
+		if absf(s - c) < margin:
+			return true
+	return false
 
 
 ## Keep chunks around `dist` alive. Builds at most `max_new` chunks per call.
@@ -403,7 +417,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 		var n := int(round(s / 20.0))
 		var near_train := absf(s - track.jump_s) < 16.0
 		for sx: float in [-1.0, 1.0]:
-			if near_train:
+			if near_train or in_cross(s, CROSS_HW + 1.0):
 				continue
 			b.xf = track.xf(s, sx)
 			if n % 2 != 0:
@@ -436,7 +450,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 		# Parked cars.
 		var pz := s0 + rng.randf_range(2.0, 6.0)
 		while pz < s1 - 3.0:
-			var skip := absf(pz - track.jump_s) < 40.0
+			var skip := absf(pz - track.jump_s) < 40.0 or in_cross(pz, CROSS_HW + 4.0)
 			for f in _features:
 				if f[1] == "light" and absf(pz - float(f[0])) < 9.0:
 					skip = true
@@ -450,7 +464,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 		# Hydrants, bins, pedestrians.
 		for i in 6:
 			var z := s0 + (i + rng.randf()) * CH / 6.0
-			if absf(z - track.jump_s) < 14.0:
+			if absf(z - track.jump_s) < 14.0 or in_cross(z - 1.5, CROSS_HW + 3.0):
 				continue
 			b.xf = track.xf(z, sx)
 			var kind := rng.randi() % 3
@@ -464,7 +478,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 				_person(b, Vector3(sx * rng.randf_range(11.4, 13.6), 0.16, -3.6), RacerCars.COLORS[rng.randi() % RacerCars.COLORS.size()])
 	# One bus shelter with a lit ad per chunk, alternating sides.
 	var shs := s0 + 47.0
-	if absf(shs - track.jump_s) > 40.0:
+	if absf(shs - track.jump_s) > 40.0 and not in_cross(shs, CROSS_HW + 4.0):
 		var sx := 1.0 if ci % 2 == 0 else -1.0
 		b.xf = track.xf(shs, sx) * Transform3D(Basis.IDENTITY, Vector3(sx * 12.2, 0.16, 0))
 		var pole := style.lit(Color(0.16, 0.16, 0.2))
@@ -483,6 +497,7 @@ func _feature(b: RacerGeo.Batch, root: Node3D, s: float, kind: String, data: Var
 	b.xf = track.xf(s, 0.0)
 	match kind:
 		"light": _traffic_light(b)
+		"cross": _cross(b, data)
 		"gantry": _gantry(b, data)
 		"fork_sign": _fork_sign(b, data)
 		"fork_nose": _fork_nose(b, s)
@@ -536,6 +551,35 @@ func _traffic_light(b: RacerGeo.Batch) -> void:
 				b.box(Vector3(0.3, 0.3, 0.06), p + Vector3(0, 0.43 - i * 0.43, 0.22), style.emit(cc, 2.2 if i == 2 else 0.3))
 			b.halo(p + Vector3(0, -0.43, 0.4), Color(0.1, 1.0, 0.4), 3.0, 0.9)
 		b.box(Vector3(0.4, 0.4, 0.2), Vector3(sx * 10.4, 2.6, 0.25), style.emit(Color(1.0, 0.25, 0.1), 1.2))
+
+
+## A cross street: traffic lights and a zebra crossing on the main road, and on each side a gap between
+## the buildings with a side road (centre dashes, stop line, zebra, two lamps) that a far block closes off.
+## Traffic turns off into these (lane_racer.gd).
+func _cross(b: RacerGeo.Batch, index: int) -> void:
+	_traffic_light(b)
+	var asphalt := style.lit(Color(0.035, 0.035, 0.055) if style.id == "rain" else Color(0.09, 0.09, 0.13))
+	var paint := style.road_paint()
+	var pole := style.lit(Color(0.14, 0.14, 0.18))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 6100 + index
+	for sx: float in [-1.0, 1.0]:
+		b.box(Vector3(CROSS_LEN, 0.05, 11.0), Vector3(sx * (9.8 + CROSS_LEN * 0.5), 0.165, 0), asphalt)
+		for k in 7:
+			b.box(Vector3(2.6, 0.02, 0.16), Vector3(sx * (18.0 + k * 7.0), 0.2, 0), paint)
+		b.box(Vector3(0.35, 0.02, 5.0), Vector3(sx * 15.6, 0.2, sx * 2.75), paint)      # their stop line
+		for k in 8:
+			b.box(Vector3(2.6, 0.02, 0.62), Vector3(sx * 12.9, 0.2, -4.6 + k * 1.31), paint)
+		for k in 2:
+			var lx := sx * (25.0 + k * 24.0)
+			var lz := 6.1 if k == 0 else -6.1
+			var c: Color = NEON[rng.randi() % NEON.size()]
+			b.box(Vector3(0.2, 5.6, 0.2), Vector3(lx, 2.96, lz), pole)
+			b.box(Vector3(0.5, 0.2, 1.0), Vector3(lx, 5.7, lz * 0.92), style.emit(Color(1.0, 0.8, 0.5), 1.4))
+			b.halo(Vector3(lx, 5.5, lz * 0.9), Color(1.0, 0.8, 0.5), 7.0, 0.5)
+			b.box(Vector3(3.0, 0.5, 0.12), Vector3(lx, 3.6, signf(lz) * 6.95), style.emit(c, 1.2))
+		var h := rng.randf_range(40.0, 80.0)
+		b.box(Vector3(30.0, h, 44.0), Vector3(sx * (9.8 + CROSS_LEN + 15.0), h * 0.5, 0), style.building(index * 2 + int(sx) + 5, true))
 
 
 func _gantry_frame(b: RacerGeo.Batch, half := 9.9) -> void:

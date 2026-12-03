@@ -31,6 +31,8 @@ extends Node3D
 ## Dev: `-- --start=laneracer --racer-auto` drives itself (lane choice only);
 ## add `--racer-level=2` to pick the level without touching the saved setting.
 ## `--racer-nojump`: the autopilot never leaps (level 2), to see the obstacle crashes.
+## Level 1 tests: `--racer-hold=N` (get into lane N before the ramp's 400 m sign), `--racer-revs` (manual, never
+## shifts: the engine smokes, then blows), `--racer-revs-shift` (shifts a second after the smoke starts).
 
 const ID := "laneracer"
 const TITLE := "Lane Racer"
@@ -134,6 +136,21 @@ var boost_t := 0.0          # seconds left of the current boost
 var boost_b := 0.0          # the speed it is adding right now
 var boost_cool := 0.0
 var boosts := 0
+var turned := 0             # traffic that has turned off into a cross street
+var auto_hold := -1         # dev (--racer-hold=N): the autopilot keeps to lane N until the ramp's first warning sign
+var warn_logged := -1
+## Manual gears: holding the engine on the rev limiter overheats it (smoke, then it blows up).
+const HOT_SMOKE := 2.7      # seconds on the limiter before it smokes
+const HOT_BLOW := 5.7       # ... before it explodes
+var rev_hot := 0.0
+var hot_warn_t := 0.0
+var blown := 0
+var revs_shift := false     # dev (--racer-revs-shift): ... and shifts up one second after the smoke starts
+var was_hot := false
+var rpm_log_t := 0.0
+var hold_revs := false      # dev (--racer-revs): the autopilot plays manual and never shifts up
+var smoke: CPUParticles3D
+var blast: CPUParticles3D
 var ramp_seen := 0.0        # (dev) see _update_traffic
 var count_mark := 0         # hundreds of metres counted so far (level 3's catnip)
 var count_pulse := 0.0      # the HUD counter glows for a moment at each hundred
@@ -214,6 +231,11 @@ func start(p_ctx) -> void:
 	center = gaze.head_origin
 	autopilot = "--racer-auto" in OS.get_cmdline_user_args()
 	no_jump = "--racer-nojump" in OS.get_cmdline_user_args()
+	hold_revs = "--racer-revs" in OS.get_cmdline_user_args() or "--racer-revs-shift" in OS.get_cmdline_user_args()
+	revs_shift = "--racer-revs-shift" in OS.get_cmdline_user_args()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--racer-hold="):
+			auto_hold = int(a.trim_prefix("--racer-hold="))
 	level = current_level()
 	L = RacerLevel.def(level)
 	veh = L.vehicles
@@ -260,7 +282,7 @@ func start(p_ctx) -> void:
 		ob["warned"] = false
 		obstacles.append(ob)
 	live_traffic = L.get("live_traffic", false)
-	manual = L.gears and UI.get_setting("laneracer", "manual", false)
+	manual = L.gears and (UI.get_setting("laneracer", "manual", false) or hold_revs)
 	horn = UI.get_setting("laneracer", "horn", true) and L.get("horn", true)
 	trng.seed = L.traffic_seed
 	qrng.seed = L.queue_seed
@@ -310,6 +332,8 @@ func start(p_ctx) -> void:
 			look = L.default_style
 	_apply_style(look)
 	_build_dashboard()
+	if L.gears:
+		_build_smoke()
 	match L.sound.get("engine", "engine"):
 		"water": engine = WaterSound.new()
 		"mower": engine = MowerSound.new()
@@ -582,7 +606,9 @@ func _update_dashboard() -> void:
 	rpm_fill.scale = Vector3(maxf(frac, 0.001), 1, 1)
 	rpm_fill.position.x = -0.55 + 0.55 * frac
 	var in_green := rpm >= SHIFT_GREEN[0] and rpm <= SHIFT_GREEN[1]
-	rpm_fill_mat.albedo_color = Color(0.3, 2.0, 0.5) if (manual and in_green) else (Color(2.5, 0.2, 0.2) if rpm > 8800.0 else Color(1.5, 1.2, 0.3))
+	rpm_fill_mat.albedo_color = Color(0.3, 2.0, 0.5) if (manual and in_green) else (Color(2.5, 0.2, 0.2) if (manual and rpm > 8800.0) else Color(1.5, 1.2, 0.3))
+	if rev_hot > HOT_SMOKE and fmod(rev_hot, 0.3) < 0.15:      # overheating: the rev bar flashes
+		rpm_fill_mat.albedo_color = Color(3.0, 3.0, 3.0)
 	green_zone.visible = manual
 	if not L.gears:      # no gears, no rev counter
 		rpm_fill.visible = false
@@ -868,7 +894,18 @@ func _auto_lane() -> int:
 				ttc[i] = minf(ttc[i], v)
 	auto_clear = ttc[cur] > 5.0
 	var d_train := track.jump_s - dist
-	var want_ramp := has_ramp and d_train > 0.0 and d_train < minf(600.0, RAMP_CLEAR + 40.0)
+	var want_ramp := has_ramp and d_train > 0.0 and d_train < float(L.get("ramp_warn", minf(600.0, RAMP_CLEAR + 40.0)))
+	if auto_hold >= 0 and has_ramp and not want_ramp and d_train > 0.0 and d_train < 1000.0 and cur != auto_hold:
+		# (dev) get into the lane we are asked to start the ramp run from, one lane at a time, when it is safe
+		var nl := cur + signi(auto_hold - cur)
+		if _lane_ok(nl) and ttc[nl] > 2.5:
+			auto_brake = false
+			auto_lift = false
+			return nl
+	if auto_hold >= 0 and has_ramp and not want_ramp and d_train > 0.0 and d_train < 1000.0 and cur == auto_hold and ttc[cur] > 2.0:
+		auto_brake = false
+		auto_lift = false
+		return cur
 	auto_brake = false
 	auto_lift = false
 	if not want_ramp and ttc[cur] > 4.0:
@@ -999,6 +1036,87 @@ func _follow(delta: float) -> void:
 			speed = minf(speed, maxf(t.speed - 1.0, 0.0))
 
 
+## Smoke from the hood (while the engine overheats) and the blast when it blows: two small particle systems.
+func _build_smoke() -> void:
+	var puff := SphereMesh.new()
+	puff.radius = 0.5
+	puff.height = 1.0
+	puff.radial_segments = 8
+	puff.rings = 4
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.vertex_color_use_as_albedo = true
+	mat.disable_fog = true
+	var grow := Curve.new()
+	grow.add_point(Vector2(0.0, 0.35))
+	grow.add_point(Vector2(1.0, 1.0))
+	var fade := Gradient.new()
+	fade.colors = PackedColorArray([Color(0.62, 0.6, 0.6, 0.0), Color(0.5, 0.49, 0.5, 0.8), Color(0.3, 0.3, 0.33, 0.0)])      # grey, so it shows against the night
+	fade.offsets = PackedFloat32Array([0.0, 0.15, 1.0])
+	smoke = CPUParticles3D.new()
+	smoke.mesh = puff
+	smoke.material_override = mat
+	smoke.amount = 36
+	smoke.lifetime = 0.9
+	smoke.local_coords = true
+	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	smoke.emission_box_extents = Vector3(0.5, 0.05, 0.3)
+	smoke.direction = Vector3(0.0, 1.0, 1.6)
+	smoke.spread = 18.0
+	smoke.initial_velocity_min = 4.0
+	smoke.initial_velocity_max = 7.0
+	smoke.gravity = Vector3(0, 1.5, 6.0)
+	smoke.scale_amount_min = 0.7
+	smoke.scale_amount_max = 1.5
+	smoke.scale_amount_curve = grow
+	smoke.color_ramp = fade
+	smoke.emitting = false
+	add_child(smoke)
+	var fire := Gradient.new()
+	fire.colors = PackedColorArray([Color(1.0, 0.95, 0.6, 1.0), Color(1.0, 0.5, 0.1, 1.0), Color(0.5, 0.12, 0.05, 0.9), Color(0.08, 0.08, 0.09, 0.0)])
+	fire.offsets = PackedFloat32Array([0.0, 0.25, 0.6, 1.0])
+	blast = CPUParticles3D.new()
+	blast.mesh = puff
+	blast.material_override = mat
+	blast.amount = 60
+	blast.lifetime = 1.0
+	blast.one_shot = true
+	blast.explosiveness = 0.95
+	blast.local_coords = true
+	blast.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	blast.emission_sphere_radius = 0.8
+	blast.direction = Vector3(0, 1, 0)
+	blast.spread = 75.0
+	blast.initial_velocity_min = 4.0
+	blast.initial_velocity_max = 13.0
+	blast.gravity = Vector3(0, -3.0, 2.0)
+	blast.damping_min = 3.0
+	blast.damping_max = 5.0
+	blast.scale_amount_min = 1.2
+	blast.scale_amount_max = 3.2
+	blast.scale_amount_curve = grow
+	blast.color_ramp = fire
+	blast.emitting = false
+	add_child(blast)
+
+
+## The overheated engine blows up: a crash (+10 s), almost a standstill, first gear, and off we go again.
+func _blow_up() -> void:
+	crashes += 1
+	blown += 1
+	rev_hot = 0.0
+	invuln = 2.5
+	speed = minf(speed, 2.0)
+	gear = 0
+	crash_flash = 1.6
+	blast.position = Vector3(car_x, car_y + 0.9, CAR_Z - 1.2)
+	blast.restart()
+	_msg("ENGINE BLOWN!", 1.8, Color(1, 0.3, 0.2))
+	_snd("boom")
+	print("[racer] crash #%d: engine blown at %.0f m" % [crashes, dist])
+
+
 func _drive(delta: float) -> void:
 	if braking:
 		speed = maxf(0.0, speed - BRAKE * delta)
@@ -1014,8 +1132,34 @@ func _drive(delta: float) -> void:
 	while gear > 0 and speed < GEARS[gear - 1] * 0.55:
 		gear -= 1
 	rpm = 1000.0 + clampf(speed / GEARS[gear], 0.0, 1.0) * 8000.0
-	if speed >= GEARS[gear] - 0.1 and throttle > 0.2:
-		rpm += randf_range(-250.0, 0.0)   # bouncing off the limiter
+	# On the limiter. Automatic: the engine just holds a steady note at top speed. Manual: it bounces off the
+	# limiter, and held there (in any gear but the top one) it overheats: smoke, then it blows up.
+	var limit: bool = manual and speed >= GEARS[gear] - 0.1 and throttle > 0.2
+	if limit:
+		rpm += randf_range(-250.0, 0.0)
+	if limit and gear < GEARS.size() - 1:
+		rev_hot += delta
+		if rev_hot > HOT_SMOKE:
+			hot_warn_t -= delta
+			if hot_warn_t <= 0.0:
+				hot_warn_t = 1.1
+				_msg("ENGINE HOT - SHIFT!", 0.8, Color(1.0, 0.45, 0.2))
+				ctx.sfx.play("tick")
+		if rev_hot > HOT_BLOW:
+			_blow_up()
+	else:
+		rev_hot = maxf(0.0, rev_hot - delta * 2.2)      # shifting or easing off cools it in a second or two
+		hot_warn_t = 0.0
+	if autopilot and L.gears:      # (dev logs and the test autopilot's shifting)
+		if (rev_hot > HOT_SMOKE) != was_hot:
+			was_hot = rev_hot > HOT_SMOKE
+			print("[racer] engine %s at %.2f s (gear %d, heat %.2f s)" % ["smoking" if was_hot else "no longer smoking", race_t, gear + 1, rev_hot])
+		if manual and revs_shift and rev_hot > HOT_SMOKE + 1.0:
+			_shift_up()
+		rpm_log_t -= delta
+		if not manual and gear == GEARS.size() - 1 and speed >= GEARS[gear] - 0.1 and rpm_log_t <= 0.0:
+			rpm_log_t = 0.25
+			print("[racer] automatic at top speed: rpm %d, %.1f m/s" % [roundi(rpm), speed])
 	invuln = maxf(0.0, invuln - delta)
 	# Stretches of the course that give a speed kick when driven over (level 3: zoomies patches).
 	for p: Dictionary in city.pickups:
@@ -1033,6 +1177,8 @@ func _drive(delta: float) -> void:
 		_msg("FINISH!  %s" % _fmt_time(race_t), 3.0, Color(1, 0.85, 0.3))
 		ctx.sfx.play("win")
 		print("[racer] finish time=%.2f crashes=%d near=%d perfect=%d jumps=%d top=%d km/h" % [race_t, crashes, near_misses, perfect_shifts, jumps, roundi(top_speed * 3.6)])
+		if not track.cross.is_empty():
+			print("[racer] turned off at cross streets: %d, engines blown: %d" % [turned, blown])
 		if not boost.is_empty():
 			print("[racer] boosts=%d pickups=%d mowed=%d m" % [boosts, pickups, int(city.mowed)])
 
@@ -1292,6 +1438,14 @@ func _train(delta: float) -> void:
 		on_ramp = absf(car_x - LANES[RAMP_LANE]) < 1.6
 		if on_ramp:
 			lane_target = RAMP_LANE
+	if autopilot and has_ramp and not track.cross.is_empty() and d > 0.0 and d < 500.0 and int(d / 100.0) != warn_logged:
+		warn_logged = int(d / 100.0)
+		var cnt := [0, 0, 0, 0]
+		for t: Dictionary in traffic:
+			var ts := _s_at(t.z)
+			if not t.knocked and not t.turning and t.speed > 0.0 and ts > dist and ts < track.jump_s:
+				cnt[t.lane] += 1
+		print("[racer] %d m before the jump: in lane %d at %.0f km/h; moving cars ahead of us before the rails, lanes 0-3: %s" % [(warn_logged + 1) * 100, lane_target, speed * 3.6, cnt])
 	if on_ramp:
 		if d > T.RAMP_END:
 			car_y = T.RAMP_H * (T.RAMP_START - d) / (T.RAMP_START - T.RAMP_END)
@@ -1356,6 +1510,7 @@ func _add_traffic(kind: String, lane: int, z: float, spd: float, rng: RandomNumb
 	var t := {"node": null, "kind": kind, "col": col, "brake": brake, "text": text, "lane": lane, "x": LANES[lane], "z": z,
 		"speed": spd, "cruise": spd, "knocked": false, "passed": false, "vy": 0.0, "y": 0.0, "spin": 0.0, "rot": 0.0,
 		"change_at": 1e9, "roll": rng.randf(), "target": -1, "blink": 0.0, "len": veh.LENGTH[kind],
+		"turn_s": -1.0, "turn_dir": 0.0, "turning": false,
 		"stopping": false, "honked": false, "honkable": honkable, "yielded": false}
 	t.node = _car_node(t)
 	world.add_child(t.node)
@@ -1401,12 +1556,18 @@ func _spawn_row(row: float) -> void:
 		thin_k = (p - float(thin.from)) / (1.0 - float(thin.from))
 		next_row = row + (next_row - row) * lerpf(thin.gap0, thin.gap1, thin_k)
 	var s := row + (CAR_Z - SPAWN_Z)
+	var calm: Dictionary = L.get("calm", {})
+	var is_calm: bool = not calm.is_empty() and s < float(calm.until)
+	if is_calm:
+		next_row = row + (next_row - row) * float(calm.gap)
 	var z0 := CAR_Z - (s - dist)        # where that is relative to the car right now
 	var n := 1 + int(rng.randf() < 0.3 + p * 0.6) + int(rng.randf() < p * 0.45)   # 1..3, never all 4 lanes
 	var fork_l := rng.randi() % 2
 	var fork_r := 2 + rng.randi() % 2
 	if not thin.is_empty() and p > float(thin.from):
 		n = mini(n, thin.max1 if thin_k > float(thin.late) else thin.max0)
+	if is_calm:
+		n = mini(n, calm.max)
 	var cars := []
 	for i in 3:
 		cars.append([rng.randf(), rng.randf_range(-12.0, 12.0), rng.randf_range(20.0, 33.0), rng.randf(), rng.randf_range(-170.0, -70.0), rng.randf()])
@@ -1440,8 +1601,26 @@ func _spawn_row(row: float) -> void:
 		if t.honkable and L.has("sleepers"):       # (level 3) no horn: these are just slow sleep-walkers
 			t.speed *= float(L.sleepers)
 			t.cruise = t.speed
+		var turn_txt := ""
+		if not track.cross.is_empty() and L.has("turns"):
+			# Decided now, from two numbers drawn for every car: does it turn off, and at which cross street?
+			var tu: Dictionary = L.turns
+			var u := [rng.randf(), rng.randf()]
+			var k := 0
+			for cs: float in track.cross:
+				if cs < s + c[1] + 70.0 or k > 1:
+					continue
+				var near_ramp: bool = cs < track.jump_s and cs > track.jump_s - float(tu.zone)
+				var pr: float = tu.p
+				if near_ramp:
+					pr = tu.p_right if lanes[i] >= 2 else tu.p_left
+				if float(u[k]) < pr and float(t.turn_s) < 0.0:
+					t.turn_s = cs
+					t.turn_dir = 1.0 if lanes[i] >= 2 else -1.0
+					turn_txt = " turns at %.0f" % cs
+				k += 1
 		if autopilot:
-			print("[racer] row %.1f: %s lane %d at s %.1f, %.1f m/s %s%s" % [row, kind, lanes[i], s + c[1], c[2], t.col.to_html(), " honkable" if t.honkable else ""])
+			print("[racer] row %.1f: %s lane %d at s %.1f, %.1f m/s %s%s%s" % [row, kind, lanes[i], s + c[1], c[2], t.col.to_html(), " honkable" if t.honkable else "", turn_txt])
 		if p > 0.25 and c[3] < 0.25:
 			t.change_at = c[4]
 
@@ -1511,6 +1690,47 @@ func _obstacles(_delta: float) -> void:
 			print("[racer] crash #%d: %s at %.0f m (y %.2f)" % [crashes, o.kind, dist, car_y])
 
 
+## A car that turns off at a cross street (`t.turn_s`, decided when it was spawned): it signals, gets into
+## the outside lane, slows down, swings into the side street and is gone.
+func _turn_off(t: Dictionary, node: Node3D, s: float, delta: float) -> void:
+	var tu: Dictionary = L.turns
+	var d: float = float(t.turn_s) - s
+	var out_lane := 3 if t.turn_dir > 0.0 else 0
+	if t.turning:
+		t.rot = move_toward(t.rot, -t.turn_dir * PI * 0.5, 1.9 * delta)
+		var a: float = absf(t.rot)
+		t.speed = float(tu.speed) * cos(a)
+		t.x += t.turn_dir * float(tu.speed) * sin(a) * delta
+		if absf(t.x) > 52.0:
+			t.z = 100.0        # (past the removal line: it is down the side street)
+		return
+	if d < -6.0:               # it never reached the outside lane in time: it drives on
+		t.turn_s = -1.0
+		t.stopping = true
+		var bl0: Array = node.get_meta("blinkers")
+		bl0[0].visible = false
+		bl0[1].visible = false
+		return
+	if d > float(tu.signal):
+		return
+	if t.lane != out_lane and t.target < 0:
+		var nl: int = t.lane + int(t.turn_dir)
+		if _lane_free(nl, t.z, t) and not (absf(car_x - LANES[nl]) < 2.6 and absf(t.z - CAR_Z) < 30.0):
+			t.target = nl
+			t.blink = 0.2
+	var at_edge: bool = t.lane == out_lane and t.target < 0
+	if at_edge and d < float(tu.slow):
+		t.speed = move_toward(t.speed, tu.speed, 16.0 * delta)
+		_set_brake_lights(t, true)
+	var bl: Array = (t.node as Node3D).get_meta("blinkers")
+	bl[1 if t.turn_dir > 0.0 else 0].visible = fmod(Time.get_ticks_msec() / 1000.0, 0.5) < 0.25
+	if at_edge and d < 2.0:
+		t.turning = true
+		turned += 1
+		if autopilot:
+			print("[racer] turn-off #%d: %s from lane %d at s %.0f" % [turned, t.kind, t.lane, s])
+
+
 func _lane_free(lane: int, z: float, ignore: Dictionary) -> bool:
 	for o in traffic:
 		if not is_same(o, ignore) and absf(o.z - z) < 14.0 and absf(o.x - LANES[lane]) < 2.5:
@@ -1549,7 +1769,7 @@ func _update_traffic(delta: float) -> void:
 			# into it) moves over to lane 2, or quietly disappears if it is far off in the fog.
 			var in_run: bool = has_ramp and s > track.jump_s - RAMP_CLEAR and s < track.jump_s + 40.0
 			var evac: bool = has_ramp and s > track.jump_s - RAMP_EVAC and s < track.jump_s + 40.0
-			if evac and t.speed > 0.0 and (t.lane == RAMP_LANE or t.target == RAMP_LANE) and t.target != EVAC_LANE:
+			if evac and t.speed > 0.0 and (t.lane == RAMP_LANE or t.target == RAMP_LANE) and t.target != EVAC_LANE and float(t.turn_s) < s:
 				var cuts_us: bool = absf(car_x - LANES[EVAC_LANE]) < 2.6 and t.z > CAR_Z - 45.0
 				if _lane_free(EVAC_LANE, t.z, t) and not cuts_us:
 					t.target = EVAC_LANE
@@ -1565,12 +1785,12 @@ func _update_traffic(delta: float) -> void:
 				_fish_leap(t, s, delta)
 			node = t.node          # (brake lights may have rebuilt it)
 			t.z += (speed - t.speed) * delta
-			if autopilot and has_ramp and s < track.jump_s and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and absf(t.x - LANES[RAMP_LANE]) < 1.7 and t.speed > 0.0:
+			if autopilot and has_ramp and not t.turning and s < track.jump_s and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and absf(t.x - LANES[RAMP_LANE]) < 1.7 and t.speed > 0.0:
 				ramp_seen = dist      # (dev) the last place from which the ramp lane had traffic ahead
 			if autopilot and in_run and t.z < CAR_Z - 3.0 and t.z > SPAWN_Z and absf(t.x - LANES[RAMP_LANE]) < 1.7 and t.speed > 0.0:
 				print("[racer] RAMP LANE BLOCKED by %s at %.0f m before the rails (z %.0f)" % [t.kind, track.jump_s - s, t.z])
 			# Occasional lane changes (with blinkers) later in the race; never across the fork's median.
-			if t.target < 0 and t.z > t.change_at:
+			if t.target < 0 and t.z > t.change_at and float(t.turn_s) < 0.0:
 				var opts := []
 				var in_fork: bool = s > track.fork[0] - 140.0 and s < track.fork[3]
 				for dl in [-1, 1]:
@@ -1595,6 +1815,9 @@ func _update_traffic(delta: float) -> void:
 						t.target = -1
 						bl[0].visible = false
 						bl[1].visible = false
+			if float(t.turn_s) > 0.0:
+				_turn_off(t, node, s, delta)
+				node = t.node
 			# Collision / near miss with the player.
 			var dz: float = t.z - CAR_Z
 			var reach: float = (t.len + 4.4) * 0.5
@@ -1668,6 +1891,12 @@ func _crash(t: Dictionary) -> void:
 
 func _update_car_visuals(delta: float) -> void:
 	car.position = Vector3(car_x, car_y, CAR_Z)
+	if smoke:      # overheating: smoke from the hood, thicker the longer it lasts
+		var heat := clampf((rev_hot - HOT_SMOKE) / (HOT_BLOW - HOT_SMOKE), 0.0, 1.0)
+		smoke.position = Vector3(car_x, car_y + 0.85, CAR_Z - 1.3)
+		smoke.emitting = rev_hot > HOT_SMOKE and state == "race"
+		smoke.scale_amount_min = 0.5 + 0.6 * heat
+		smoke.scale_amount_max = 1.0 + 1.6 * heat
 	car_p["boost"] = boost_t > 0.0
 	car_p["cutting"] = city.cutting and state == "race"
 	if engine is MowerSound:
