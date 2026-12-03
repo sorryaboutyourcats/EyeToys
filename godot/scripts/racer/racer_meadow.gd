@@ -9,10 +9,11 @@ extends RacerCity
 ## player each lane gets a MultiMesh of clumps per SEG metres, sharing a few
 ## prebuilt layouts (LAYOUTS); they sink into the bed between 40 and 60 m.
 ##
-## Mowing: every mower leaves a swath. tick() keeps a list of mowed stretches
-## (lane, from s, to s) for the player and every traffic cat, in track
-## coordinates, and hands it to the bed shader (paints the swaths, as far as you
-## can see) and the catnip shader (collapses the clumps). A swath ahead of you
+## Mowing: every mower leaves a swath, and nothing grows back. tick() keeps the
+## mowed stretches (from s, to s) per lane for the player and every traffic cat,
+## in track coordinates, merged into as few as possible, and hands them to the
+## bed shader (paints the swaths, as far as you can see, behind you too) and the
+## catnip shader (collapses the clumps). A swath ahead of you
 ## means a slower cat in that lane.
 
 const LANES := [-5.4, -1.8, 1.8, 5.4]
@@ -21,7 +22,8 @@ const SEG := 20.0             # length of one catnip strip
 const SPACING := 0.36         # between clumps
 const LAYOUTS := 3
 const NEAR := 66.0            # catnip strips exist this far ahead of the player (blades are gone by 60 m from the eye)
-const MAX_CUTS := 48
+const MAX_CUTS := 64
+const KEEP_BEHIND := 700.0     # mowed stretches are kept this far behind the player (the fog ends at 650 m)
 const ZOOM_LEN := 9.0
 const WOOD := Color(0.62, 0.36, 0.16)
 const WOOD_DARK := Color(0.36, 0.2, 0.09)
@@ -35,7 +37,12 @@ var _fields: Array = []          # s where the catnip changes colour
 var _segs := {}                  # index -> [Node3D, materials]
 var _layouts: Array = []
 var _cheer: Array = []
-var _closed: Array = []          # finished swaths: Vector4(lane, s0, s1, 0)
+var _done: Array = [[], [], [], []]      # per lane: finished mowed stretches (Vector2 from, to), merged and sorted
+var _live := {}                  # traffic id -> Vector3(lane, from, to): the stretch each cat is mowing
+var _prev: Array = [[], [], [], []]      # (dev check) last frame's merged stretches
+var _max_cuts := 0
+var _dropped := 0
+var _regrown := 0
 var _my_lane := -2
 var _my_s0 := 0.0
 var _last_front := 0.0
@@ -284,6 +291,39 @@ func update(dist: float, max_new := 1) -> void:
 
 # ---------------------------------------------------------------- mowing
 
+## Add a finished stretch to a lane's list, merging it with any it touches.
+func _add_done(lane: int, s0: float, s1: float) -> void:
+	if lane < 0 or s1 <= s0:
+		return
+	var list: Array = _done[lane]
+	list.append(Vector2(s0, s1))
+	_done[lane] = _merge(list)
+
+
+## Sort stretches (Vector2 from, to) and join those that overlap or touch (within a metre).
+static func _merge(list: Array) -> Array:
+	list.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.x < b.x)
+	var out: Array = []
+	for v: Vector2 in list:
+		if not out.is_empty() and v.x <= (out[-1] as Vector2).y + 1.0:
+			out[-1] = Vector2((out[-1] as Vector2).x, maxf((out[-1] as Vector2).y, v.y))
+		else:
+			out.append(v)
+	return out
+
+
+static func _covered(list: Array, s: float) -> bool:
+	for v: Vector2 in list:
+		if s > v.x and s < v.y:
+			return true
+	return false
+
+
+## What the autopilot's check saw: the most stretches ever handed to the shaders, and how often catnip un-mowed.
+func mow_report() -> String:
+	return "catnip: most mowed stretches at once %d (room for %d), dropped %d, regrowth %d" % [_max_cuts, MAX_CUTS, _dropped, _regrown]
+
+
 func tick(delta: float, g: Node) -> void:
 	var dist: float = g.dist
 	var cut: float = RacerCats.CUT
@@ -298,21 +338,15 @@ func tick(delta: float, g: Node) -> void:
 		_my_lane = lane
 		_my_s0 = -60.0
 	elif lane != _my_lane:
-		if _my_lane >= 0:
-			_closed.append(Vector4(_my_lane, _my_s0, front, 0.0))
+		_add_done(_my_lane, _my_s0, front)
 		_my_lane = lane
 		_my_s0 = front - 0.6
-	var near: Array[Vector4] = []
-	var far: Array[Vector4] = []
-	var fresh: bool = _my_lane >= 0 and g.state == "race"      # is the mower in catnip nobody has cut yet?
-	if front > river.x - (27.0 if _my_lane == track.ramp_lane else 1.0) and front < river.y + 1.0:
-		fresh = false      # the river, the dock
-	for c: Vector4 in _closed:
-		if fresh and int(c.x) == _my_lane and front > c.y and front < c.z:
-			fresh = false
-	if _my_lane >= 0:
-		near.append(Vector4(_my_lane, _my_s0, front, 0.0))
 	# Every traffic cat mows too. A cat that was already on its way when it came into view has a swath behind it.
+	# A cat that is gone (overtaken long ago, knocked over) leaves its swath behind: nothing ever grows back.
+	var open: Array = [[], [], [], []]
+	if _my_lane >= 0:
+		open[_my_lane].append(Vector2(_my_s0, front))
+	var seen := {}
 	for t: Dictionary in g.traffic:
 		var s: float = dist + (g.CAR_Z - t.z)
 		var tl := -1
@@ -325,33 +359,64 @@ func tick(delta: float, g: Node) -> void:
 			t["mow_lane"] = tl
 			t["mow_s0"] = s - (25.0 if t.cruise <= 0.0 else 40.0 + 80.0 * float(t.roll))
 		elif t.mow_lane != tl:
-			if t.mow_lane >= 0:
-				_closed.append(Vector4(t.mow_lane, t.mow_s0, s + cut, 0.0))
+			_add_done(t.mow_lane, t.mow_s0, s + cut)
 			t["mow_lane"] = tl
 			t["mow_s0"] = s + cut - 0.6
 		if tl >= 0:
-			var c := Vector4(tl, t.mow_s0, s + cut, 0.0)
-			if fresh and tl == _my_lane and front > c.y and front < c.z:
+			open[tl].append(Vector2(t.mow_s0, s + cut))
+			seen[t.id] = Vector3(tl, t.mow_s0, s + cut)
+	for id in _live:
+		if not seen.has(id):
+			var v: Vector3 = _live[id]
+			_add_done(int(v.x), v.y, v.z)
+	_live = seen
+	# Is the player's mower in catnip nobody has cut yet?
+	var fresh: bool = _my_lane >= 0 and g.state == "race"
+	if front > river.x - (27.0 if _my_lane == track.ramp_lane else 1.0) and front < river.y + 1.0:
+		fresh = false      # the river, the dock
+	if fresh and _covered(_done[_my_lane], front):
+		fresh = false
+	if fresh:
+		for k in range(1, (open[_my_lane] as Array).size()):      # (entry 0 is our own open stretch)
+			var v: Vector2 = open[_my_lane][k]
+			if front > v.x and front < v.y:
 				fresh = false
-			if c.z > dist - 35.0 and c.y < dist + NEAR + 10.0:
-				near.append(c)
-			else:
-				far.append(c)
 	cutting = fresh and front - _last_front > 0.01
 	if fresh and front - _last_front < 5.0:      # (a step, not a jump in distance)
 		mowed += maxf(0.0, front - _last_front)
 	_last_front = front
-	for i in range(_closed.size() - 1, -1, -1):
-		var c: Vector4 = _closed[i]
-		if c.z < dist - 40.0:
-			_closed.remove_at(i)
-		elif c.y < dist + NEAR + 10.0:
-			near.append(c)
-		else:
-			far.append(c)
+	# Everything mowed, per lane, merged into as few stretches as possible. Only what lies further behind than
+	# KEEP_BEHIND (beyond the fog) is forgotten.
+	var near: Array[Vector4] = []
+	var far: Array[Vector4] = []
+	var now: Array = [[], [], [], []]
+	for l in 4:
+		var list: Array = _done[l]
+		while not list.is_empty() and (list[0] as Vector2).y < dist - KEEP_BEHIND:
+			list.pop_front()
+		var all: Array = list.duplicate()
+		all.append_array(open[l])
+		now[l] = _merge(all)
+		for v: Vector2 in now[l]:
+			var c := Vector4(l, v.x, v.y, 0.0)
+			if v.y > dist - 35.0 and v.x < dist + NEAR + 10.0:
+				near.append(c)
+			else:
+				far.append(c)
+	if g.autopilot:      # (dev) nothing that was mowed a frame ago may be un-mowed now
+		for l in 4:
+			for v: Vector2 in _prev[l]:
+				var a := maxf(v.x, dist - KEEP_BEHIND + 30.0)
+				if v.y - a > 2.0 and not (_covered(now[l], a + 1.0) and _covered(now[l], (a + v.y) * 0.5) and _covered(now[l], v.y - 1.0)):
+					_regrown += 1
+					print("[racer] CATNIP REGREW in lane %d between %.0f and %.0f (we are at %.0f)" % [l, a, v.y, dist])
+		_prev = now
+	far.sort_custom(func(a: Vector4, b: Vector4) -> bool: return absf(a.y - dist) < absf(b.y - dist))
 	var n_near := mini(near.size(), MAX_CUTS)
 	near.append_array(far)
 	var n := mini(near.size(), MAX_CUTS)
+	_max_cuts = maxi(_max_cuts, near.size())
+	_dropped += near.size() - n
 	var arr := PackedVector4Array()
 	arr.resize(MAX_CUTS)
 	for i in n:

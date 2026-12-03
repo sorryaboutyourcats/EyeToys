@@ -136,6 +136,9 @@ var boost_t := 0.0          # seconds left of the current boost
 var boost_b := 0.0          # the speed it is adding right now
 var boost_cool := 0.0
 var boosts := 0
+var overlaps := 0           # (dev) traffic-on-traffic overlaps seen by the autopilot's check
+var overlap_seen := {}
+var no_gap := false         # dev (--racer-nogap): traffic does not keep its distance (to prove the overlap check)
 var turned := 0             # traffic that has turned off into a cross street
 var auto_hold := -1         # dev (--racer-hold=N): the autopilot keeps to lane N until the ramp's first warning sign
 var warn_logged := -1
@@ -231,6 +234,7 @@ func start(p_ctx) -> void:
 	center = gaze.head_origin
 	autopilot = "--racer-auto" in OS.get_cmdline_user_args()
 	no_jump = "--racer-nojump" in OS.get_cmdline_user_args()
+	no_gap = "--racer-nogap" in OS.get_cmdline_user_args()
 	hold_revs = "--racer-revs" in OS.get_cmdline_user_args() or "--racer-revs-shift" in OS.get_cmdline_user_args()
 	revs_shift = "--racer-revs-shift" in OS.get_cmdline_user_args()
 	for a in OS.get_cmdline_user_args():
@@ -496,12 +500,6 @@ func _style_text() -> String:
 func on_button(button: String, _hand: String) -> bool:
 	if button == "by_button":
 		_cycle_style()      # (does nothing in a level with one look; still not "back to menu")
-		return true
-	if button == "ax_button" and not leap.is_empty() and state == "race":
-		_leap()             # A / X = leap, for players without eyelid data
-		return true
-	if button == "ax_button" and not boost.is_empty() and state == "race":
-		_boost()
 		return true
 	return false
 
@@ -1177,6 +1175,10 @@ func _drive(delta: float) -> void:
 		_msg("FINISH!  %s" % _fmt_time(race_t), 3.0, Color(1, 0.85, 0.3))
 		ctx.sfx.play("win")
 		print("[racer] finish time=%.2f crashes=%d near=%d perfect=%d jumps=%d top=%d km/h" % [race_t, crashes, near_misses, perfect_shifts, jumps, roundi(top_speed * 3.6)])
+		if autopilot:
+			print("[racer] traffic overlaps: %d" % overlaps)
+			if city.has_method("mow_report"):
+				print("[racer] %s" % city.mow_report())
 		if not track.cross.is_empty():
 			print("[racer] turned off at cross streets: %d, engines blown: %d" % [turned, blown])
 		if not boost.is_empty():
@@ -1191,7 +1193,7 @@ func _steer(delta: float) -> void:
 		else:
 			gaze_lane = gl
 			gaze_lane_t = 0.0
-		if gaze_lane_t > 0.12:
+		if gaze_lane_t > 0.12 or autopilot:      # (the autopilot acts at once: with a dwell it can dither between two lanes)
 			lane_target = gaze_lane
 	else:
 		gaze_lane = -1         # a glance away restarts the dwell
@@ -1510,7 +1512,7 @@ func _add_traffic(kind: String, lane: int, z: float, spd: float, rng: RandomNumb
 	var t := {"node": null, "kind": kind, "col": col, "brake": brake, "text": text, "lane": lane, "x": LANES[lane], "z": z,
 		"speed": spd, "cruise": spd, "knocked": false, "passed": false, "vy": 0.0, "y": 0.0, "spin": 0.0, "rot": 0.0,
 		"change_at": 1e9, "roll": rng.randf(), "target": -1, "blink": 0.0, "len": veh.LENGTH[kind],
-		"turn_s": -1.0, "turn_dir": 0.0, "turning": false,
+		"turn_s": -1.0, "turn_dir": 0.0, "turning": false, "id": traffic.size() + int(dist * 1000.0) * 100,
 		"stopping": false, "honked": false, "honkable": honkable, "yielded": false}
 	t.node = _car_node(t)
 	world.add_child(t.node)
@@ -1731,14 +1733,72 @@ func _turn_off(t: Dictionary, node: Node3D, s: float, delta: float) -> void:
 			print("[racer] turn-off #%d: %s from lane %d at s %.0f" % [turned, t.kind, t.lane, s])
 
 
+## Traffic keeps its distance from traffic: a vehicle never runs into the one ahead in its lane, and it eases
+## off for one that is moving into its lane ahead of it (or whose lane it is moving into). The gap it wants
+## grows with its speed (a time gap). Free again, it returns to its own cruising speed.
+func _keep_gap(t: Dictionary, delta: float, at_gate: bool) -> void:
+	if t.turning or no_gap:
+		return
+	var want_v: float = 1e9
+	var tight := false
+	for o: Dictionary in traffic:
+		if is_same(o, t) or o.knocked or o.z >= t.z:
+			continue      # (only what is ahead: smaller z)
+		var same: bool = absf(o.x - t.x) < 2.3 or o.target == t.lane or (t.target >= 0 and (o.lane == t.target or o.target == t.target))
+		if not same or o.y > 1.5 or t.y > 1.5:
+			continue
+		var gap: float = (t.z - o.z) - (float(t.len) + float(o.len)) * 0.5
+		if gap > 60.0:
+			continue
+		var room: float = gap - (2.5 + float(t.speed) * 0.5)      # beyond the gap it wants to keep
+		want_v = minf(want_v, maxf(0.0, float(o.speed) + room * 1.2))
+		if gap < 4.0:
+			tight = true
+		if gap < 0.6:
+			want_v = minf(want_v, maxf(0.0, float(o.speed) - (10.0 if gap < 0.0 else 2.0)))      # hard guarantee: never into its bumper
+	if want_v < float(t.speed):
+		t.speed = move_toward(t.speed, want_v, (30.0 if tight else 9.0) * delta)      # gently, unless it is close
+		t["held"] = true
+		if want_v < float(t.speed) - 1.0:
+			_set_brake_lights(t, true)
+	elif t.get("held", false) and not t.stopping and not at_gate and float(t.turn_s) < 0.0:
+		t.speed = move_toward(t.speed, minf(t.cruise, want_v), 7.0 * delta)
+		if float(t.speed) >= float(t.cruise) - 0.1:
+			t["held"] = false
+		if not t.stopping:
+			_set_brake_lights(t, false)
+
+
+## (dev, autopilot) Count pairs of traffic vehicles whose bodies overlap: same lane, both on the ground.
+## Only within 260 m ahead: two rows can be spawned on top of each other 320 m out (the spawn layout is fixed);
+## the one behind drops back at once and they are apart before they come this close.
+func _check_overlaps() -> void:
+	for i in traffic.size():
+		var a: Dictionary = traffic[i]
+		if a.knocked or a.turning or a.y > 0.8 or a.z < CAR_Z - 260.0:
+			continue
+		for j in range(i + 1, traffic.size()):
+			var b: Dictionary = traffic[j]
+			if b.knocked or b.turning or b.y > 0.8 or absf(a.x - b.x) > 1.5:
+				continue
+			if absf(a.z - b.z) < (float(a.len) + float(b.len)) * 0.5 - 0.2:
+				var key := "%d-%d" % [a.id, b.id]
+				if not overlap_seen.has(key):
+					overlap_seen[key] = true
+					overlaps += 1
+					print("[racer] OVERLAP #%d: %s and %s in lane %d at s %.0f (%.0f m ahead of us)" % [overlaps, a.kind, b.kind, a.lane, _s_at(a.z), CAR_Z - a.z])
+
+
 func _lane_free(lane: int, z: float, ignore: Dictionary) -> bool:
 	for o in traffic:
-		if not is_same(o, ignore) and absf(o.z - z) < 14.0 and absf(o.x - LANES[lane]) < 2.5:
+		if not is_same(o, ignore) and absf(o.z - z) < 14.0 and (absf(o.x - LANES[lane]) < 2.5 or o.target == lane):
 			return false
 	return true
 
 
 func _update_traffic(delta: float) -> void:
+	if autopilot:
+		_check_overlaps()
 	var T := RacerTrack
 	while state == "race" and dist >= next_row and next_row < race_len - 250.0:
 		_spawn_row(next_row)
@@ -1780,6 +1840,7 @@ func _update_traffic(delta: float) -> void:
 			var at_gate: bool = has_ramp and s < track.jump_s and s > track.jump_s - T.GATE - 60.0
 			if t.speed > 0.0 and at_gate:
 				t.speed = move_toward(t.speed, 0.0, 22.0 * delta)
+			_keep_gap(t, delta, at_gate)
 			_stop_short(t, delta, at_gate)
 			if not leap.is_empty():
 				_fish_leap(t, s, delta)
@@ -1796,12 +1857,28 @@ func _update_traffic(delta: float) -> void:
 				for dl in [-1, 1]:
 					var nl: int = t.lane + dl
 					var into_ramp: bool = has_ramp and nl == RAMP_LANE and s > track.jump_s - RAMP_EVAC - 100.0 and s < track.jump_s + 40.0
-					if nl >= 0 and nl < 4 and not into_ramp and _lane_free(nl, t.z, t) and not (in_fork and _other_branch(nl, t.lane)):
+					# (room in that lane, and not into us: alongside, or coming up behind it within 2.5 s, in or on our way into that lane)
+					var ahead_of_us: float = CAR_Z - t.z
+					var into_us: bool = nl >= 0 and nl < 4 and ahead_of_us > -16.0 and ahead_of_us < maxf(16.0, (speed - float(t.speed)) * 2.5) \
+						and (absf(car_x - LANES[clampi(nl, 0, 3)]) < 2.6 or lane_target == nl)
+					if nl >= 0 and nl < 4 and not into_ramp and not into_us and _lane_free(nl, t.z, t) and not (in_fork and _other_branch(nl, t.lane)):
 						opts.append(nl)
-				t.change_at = 1e9
 				if not opts.is_empty():
+					t.change_at = 1e9
 					t.target = opts[int(t.roll * opts.size()) % opts.size()]
 					t.blink = 1.0
+					for bq: Node3D in node.get_meta("blinkers"):
+						bq.visible = false
+				else:
+					# No room yet: it waits, signalling, and gives up after a few seconds.
+					var wait: float = t.get("wait", 0.0) + delta
+					t["wait"] = wait
+					var wl: int = t.lane + (1 if (t.roll > 0.5 and t.lane < 3) or t.lane == 0 else -1)
+					(node.get_meta("blinkers") as Array)[0 if wl < t.lane else 1].visible = fmod(Time.get_ticks_msec() / 1000.0, 0.5) < 0.25
+					if wait > 4.0:
+						t.change_at = 1e9
+						for bq: Node3D in node.get_meta("blinkers"):
+							bq.visible = false
 			if t.target >= 0:
 				var bl: Array = node.get_meta("blinkers")
 				var side := 0 if LANES[t.target] < t.x else 1
@@ -1855,7 +1932,9 @@ func _stop_short(t: Dictionary, delta: float, at_gate: bool) -> void:
 	var gap: float = dz - reach                       # bumper-to-bumper
 	# In our way: in the lane we are in, or the one we are moving into.
 	var in_path: bool = absf(t.x - car_x) < 2.6 or (absf(t.x - (LANES[lane_target] as float)) < 2.6 and absf(car_x - t.x) < 4.0)
-	var threat: bool = state != "intro" and state != "countdown" and not airborne and dz > reach * 0.35 and in_path and t.speed > speed - 0.5
+	# We are signalling into its lane (looking at it, sliding over) and it is alongside, a little behind: it drops back to make room.
+	var merging: bool = absf(t.x - (LANES[lane_target] as float)) < 2.6 and absf(car_x - t.x) > 1.9 and absf(car_x - t.x) < 4.0
+	var threat: bool = state != "intro" and state != "countdown" and not airborne and dz > reach * (0.0 if merging else 0.35) and in_path and t.speed > speed - 0.5
 	if threat:
 		var closing: float = t.speed - speed
 		if gap < closing * closing / 40.0 + 6.0:

@@ -694,7 +694,7 @@ void fragment() {
 const MEADOW_BED := """
 shader_type spatial;
 render_mode unshaded;
-uniform vec4 cuts[48];
+uniform vec4 cuts[64];
 uniform int n_cuts = 0;
 uniform float swath_hw = 0.84;
 uniform vec3 bed_a : source_color = vec3(0.2, 0.26, 0.15);
@@ -748,7 +748,7 @@ void fragment() {
 const MEADOW_CATNIP := """
 shader_type spatial;
 render_mode unshaded;
-uniform vec4 cuts[48];
+uniform vec4 cuts[64];
 uniform int n_cuts = 0;
 uniform float lane = 0.0;
 uniform float base_s = 0.0;

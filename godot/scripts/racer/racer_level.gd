@@ -102,7 +102,8 @@ const DEFS := {
 		"kind_default": "carp",
 		"queue": ["carp", "small", "gold", "turtle"],
 		"speed_scale": 0.25,
-		"board": "level2b",         # the rules changed (leap instead of ramp): a fresh leaderboard
+		"board": "level2c",         # a little less traffic (and leap instead of ramp before that): a fresh leaderboard
+		"calm": {"until": 1e9, "gap": 1.25, "max": 3},      # a little less traffic: every row 1.25 times as far apart
 		"ramp": false,
 		"horn": false,              # the left wink is the leap here
 		# The leap: up at `vy` m/s under `gravity` (about 2.9 m high, 1.05 s in the air: 63 m at 60 m/s; it stays
@@ -120,7 +121,7 @@ const DEFS := {
 		],
 		"sound": {"engine": "water", "bell": "temple", "horn": "gong", "honk": "bloop", "jump": "leap", "land": "splash", "bad": "thud"},
 		"text": {
-			"intro": "Eyes open = swim.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the koi to move into it.\nWINK your LEFT eye to LEAP over logs, rocks and the weir (desktop: H, controller: A / X).\nThe leap needs a moment to recharge: the ring around the koi turns red when it is ready.",
+			"intro": "Eyes open = swim.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the koi to move into it.\nWINK your LEFT eye to LEAP over logs, rocks and the weir.\nThe leap needs a moment to recharge: the ring around the koi turns red when it is ready.",
 			"warn": "%s AHEAD:  WINK LEFT TO LEAP", "gate": "%s!  WINK LEFT TO LEAP", "honk": "BLOOP!", "jump": "LEAP!", "leap_wait": "NOT YET",
 			"jumped": "leapt", "jumps": "leaps", "horn_on": "", "honks": "splash",
 		},
@@ -162,7 +163,7 @@ const DEFS := {
 		"sound": {"engine": "mower", "bell": "chime", "horn": "quack", "cutoff": "meow", "jump": "hop", "land": "thump",
 			"bad": "yowl", "pickup": "sparkle", "boost": "purrzoom", "count": "nip"},
 		"text": {
-			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST (desktop: H, controller: A / X); the ring around the cat turns gold when it is ready.\nFresh catnip you mow is counted.  The path splits around a pond, then a river: take the DOCK in the THIRD lane (the signs point at it).",
+			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST; the ring around the cat turns gold when it is ready.\nFresh catnip you mow is counted.  The path splits around a pond, then a river: take the DOCK in the THIRD lane (the signs point at it).",
 			"warn": "RIVER!  DOCK: 3RD LANE", "gate": "FENCE!  DOCK = 3RD LANE", "jump": "HOP!",
 			"jumped": "hopped the river", "boost": "ZOOM!", "boost_wait": "NOT YET",
 			"count": "nip %s m", "counted": "%s m of catnip",
