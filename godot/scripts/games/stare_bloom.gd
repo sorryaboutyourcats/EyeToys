@@ -4,7 +4,7 @@ extends Node3D
 ## and trippier. Look somewhere new and that spot gets its own style and colour
 ## family (drip, twirl, ripples, kaleidoscope, melt). Old blooms fade slowly.
 ## Your eyes also leave a glowing rainbow trail: move them in a circle and a
-## circle is drawn. No score; grip (or Esc) returns to the menu.
+## circle is drawn. No score and no text; the Exit card at the bottom (or Esc) returns to the menu.
 
 const ID := "bloom"
 const TITLE := "Stare Bloom"
@@ -78,10 +78,13 @@ func start(p_ctx) -> void:
 	fix_dir = gaze.dir
 	next_style = randi() % 5
 	next_family = randi() % 6
-	if ctx.passthrough_active:
-		ctx.set_hud("Stare at anything.\nGrip to leave.")
-	else:
-		ctx.set_hud("Passthrough isn't available here,\nso you get the virtual room.\nGrip to leave.")
+	if not ctx.passthrough_active:
+		print("[bloom] passthrough isn't available here: the virtual room is shown")
+	# No text on screen: only a small Exit card at the bottom (look at it to go back to the menu).
+	var exit := GazePanel.new(Vector2(0.3, 0.16), "Exit", 40)
+	ctx.add_card(self, exit, 1.0, ctx.show_menu)
+	exit.global_position = UI.place(gaze.head_origin, UI.yaw_of(gaze.head_dir), 0.0, -17.0, 1.6)
+	exit.look_at(gaze.head_origin, Vector3.UP, true)
 
 
 func tick(delta: float) -> void:
@@ -111,10 +114,6 @@ func tick(delta: float) -> void:
 			b.strength = maxf(0.0, b.strength - delta * FADE_RATE * (1.0 + b.strength * 0.5))
 	blooms = blooms.filter(func(b): return b.strength > 0.0 or is_same(b, active))
 	_upload()
-
-	if fix_time > 1.0 and not active.is_empty():
-		var names := ["drip", "twirl", "ripples", "kaleidoscope", "melt"]
-		ctx.set_hud("%s · %.0f%%" % [names[active.style], active.strength / MAX_STRENGTH * 100.0])
 
 
 func _bloom_at(d: Vector3) -> Dictionary:

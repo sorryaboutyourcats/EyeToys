@@ -57,6 +57,31 @@ static func font() -> Font:
 	return _font
 
 
+# ---------------------------------------------------------------- units
+## "mph" (the default) or "km" (setting ui/units; the Options page switches it). Games keep metres and m/s
+## inside and only format through these.
+static func units() -> String:
+	return "km" if str(get_setting("ui", "units", "mph")) == "km" else "mph"
+
+
+static func set_units(u: String) -> void:
+	set_setting("ui", "units", u)
+
+
+## A speed in m/s as text: "187 mph" or "300 km/h".
+static func fmt_speed(mps: float) -> String:
+	if units() == "km":
+		return "%d km/h" % roundi(mps * 3.6)
+	return "%d mph" % roundi(mps * 2.23694)
+
+
+## A distance in metres as text: "0.52 mi" or "0.84 km".
+static func fmt_dist(m: float) -> String:
+	if units() == "km":
+		return "%.2f km" % (m / 1000.0)
+	return "%.2f mi" % (m / 1609.344)
+
+
 static var _best: ConfigFile = null
 
 static func get_best(id: String) -> int:

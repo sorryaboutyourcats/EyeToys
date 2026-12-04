@@ -38,7 +38,8 @@ extends RefCounted
 ##   calm        {until, gap, max}: sparser traffic for rows before distance `until`
 ##   turns       turning traffic at the course's `cross` streets (see level 1)
 ##   rank        "time" (default: time + 10 s per crash) or "nip" (most catnip; `crash_nip` metres off per crash)
-##   hud         "count" = the race HUD shows only the level's count (catnip), big
+##   hud         "count" = the race HUD shows only the level's count (catnip), big; "leaps" = it shows
+##               successful leaps instead of crashes
 ##   live_traffic  true = the game calls vehicles.tick() for every traffic vehicle each frame
 ##   bell_every  seconds between warning bells before the jump
 
@@ -77,7 +78,7 @@ const DEFS := {
 		"speed_scale": 1.0,
 		"sound": {"engine": "engine"},
 		"text": {
-			"intro": "Eyes open = gas.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the car to move into it.\nThe road forks and a train crosses: take the RAMP in the right lane.",
+			"intro": "Eyes open = gas.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the car to move into it.\nWink your LEFT eye to HONK: cars with a green light pull over.\nThe road forks and a train crosses: take the RAMP in the right lane.",
 			"warn": "TRAIN!  RAMP: RIGHT LANE", "gate": "CRASH!  RAMP = RIGHT LANE", "honk": "BEEP BEEP!",
 			"jumped": "jumped the train", "horn_on": "Horn: ON (wink LEFT eye)\ngreen-light cars pull over", "honks": "honk",
 		},
@@ -108,6 +109,7 @@ const DEFS := {
 		"calm": {"until": 1e9, "gap": 1.25, "max": 3},      # a little less traffic: every row 1.25 times as far apart
 		"ramp": false,
 		"horn": false,              # the left wink is the leap here
+		"hud": "leaps",             # the race HUD counts leaps that cleared something instead of crashes
 		# The leap: up at `vy` m/s under `gravity` (about 2.9 m high, 1.05 s in the air: 63 m at 60 m/s; it stays
 		# below the player's eyes, 3.8 m up, so the koi is seen from above all the way), then
 		# `cooldown` seconds (from take-off) before the next. `clear` = how high the koi must be over an

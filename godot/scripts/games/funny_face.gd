@@ -93,6 +93,11 @@ func start(p_ctx) -> void:
 	bubble.visible = false
 	_say("Hi! I'm Gus. I copy you!", true)
 	prev_head_dir = gaze.head_dir
+	# Exit: a small card off to the side (look at it to go back to the menu), out of the face's way.
+	var exit := GazePanel.new(Vector2(0.3, 0.16), "Exit", 40)
+	ctx.add_card(self, exit, 1.0, ctx.show_menu)
+	exit.global_position = UI.place(center, base_yaw, 23.0, -8.0, 1.6)
+	exit.look_at(center, Vector3.UP, true)
 
 
 # ---------------------------------------------------------------- building

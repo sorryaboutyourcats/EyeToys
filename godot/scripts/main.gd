@@ -2,7 +2,7 @@ extends Node3D
 ## Entry point: XR setup (or desktop fallback), environment, gaze-driven menu,
 ## game manager, HUD, and splat backgrounds.
 ##
-## Headset: look at a card for 1 s (or look + trigger) to select. Grip = menu.
+## Headset: look at a card for 1 s (or look + trigger) to select. Both thumbsticks pressed in and held = menu.
 ## Menu ("EyeToys"): pages main / tests / options, plus a "calibrate first?" prompt. All text uses UI.font().
 ## Desktop (no headset): mouse = gaze, click = select, A/D = turn, Esc = menu,
 ## C = cursor on/off, B = next background.
@@ -69,6 +69,10 @@ var pointer_hand := ""         # "" = the eyes select
 var _hand_ref := {}            # hand -> [position, time]
 var _pointer_t := 0.0
 var laser: MeshInstance3D
+const EXIT_HOLD := 0.6         # seconds both thumbsticks must be held in to leave a game
+var _sticks := {}              # hand -> thumbstick pressed in
+var exit_hold := 0.0
+var exit_ring: DwellRing
 var game: Node3D = null
 var current_game: GDScript = null
 var pending_face := false
@@ -166,13 +170,35 @@ func _on_session_begun() -> void:
 
 func _on_controller_button(button: String, hand: String) -> void:
 	_point_with(hand)
+	if button == "primary_click":      # a thumbstick pressed in: both together, held, = back to the menu (_update_exit)
+		_sticks[hand] = true
+		return
 	if _forward_button(button, hand):
 		return
 	match button:
 		"trigger_click", "select_button", "ax_button":
 			on_action()
-		"grip_click", "by_button", "menu_button":
+		"menu_button":
 			show_menu()
+
+
+## Leaving a game from the controllers: press BOTH thumbsticks in and hold them for EXIT_HOLD seconds
+## (a ring in front of you fills up). Nothing else on the controllers exits; grip and B / Y do nothing.
+func _update_exit(delta: float) -> void:
+	var both: bool = _sticks.get("left_hand", false) and _sticks.get("right_hand", false)
+	exit_hold = exit_hold + delta if (both and mode != "menu") else 0.0
+	if exit_ring == null:
+		exit_ring = DwellRing.new(0.05, Color(1.0, 0.8, 0.3, 0.95))
+		add_child(exit_ring)
+	exit_ring.set_progress(exit_hold / EXIT_HOLD)
+	if exit_hold > 0.0:
+		exit_ring.global_position = gaze.head_origin + gaze.head_dir * 1.2
+		exit_ring.look_at(gaze.head_origin, Vector3.UP, true)
+	if exit_hold >= EXIT_HOLD:
+		exit_hold = 0.0
+		_sticks.clear()
+		print("[menu] both thumbsticks held: back to the menu")
+		show_menu()
 
 
 ## Lets the running game claim a button first (e.g. left trigger = fire, right trigger = ice).
@@ -181,6 +207,9 @@ func _forward_button(button: String, hand: String) -> bool:
 
 
 func _on_controller_release(button: String, hand: String) -> void:
+	if button == "primary_click":
+		_sticks[hand] = false
+		return
 	if mode == "game" and game != null and game.has_method("on_button_release"):
 		game.on_button_release(button, hand)
 
@@ -412,23 +441,27 @@ func _build_menu() -> void:
 		gaze.calib_enabled = not gaze.calib_enabled
 		print("[calib] enabled=", gaze.calib_enabled)
 		_refresh_calib_card()])
+	var units_card := GazePanel.new(Vector2(0.5, 0.2), "Units: %s" % UI.units().to_upper(), 34)
+	toggles.append([units_card, func():
+		UI.set_units("km" if UI.units() == "mph" else "mph")
+		units_card.set_text("Units: %s" % UI.units().to_upper())])
 	for i in toggles.size():
 		var c: GazePanel = toggles[i][0]
-		c.position = Vector3((i - (toggles.size() - 1) / 2.0) * 0.56, 1.66, -2.15)
+		c.position = Vector3((i % 2 - 0.5) * 0.6, 1.8 - (i / 2) * 0.26, -2.15)
 		_add_card(pages.options, c, 0.8, toggles[i][1])
 	var back2 := GazePanel.new(Vector2(0.46, 0.2), "< Back", 40)
-	back2.position = Vector3(0, 1.22, -2.15)
+	back2.position = Vector3(0, 1.2, -2.15)
 	_add_card(pages.options, back2, 0.8, func(): _show_page("main"))
 
 	# "Calibrate first?": shown once when a game is started without a saved calibration.
 	var ask := GazePanel.new(Vector2(1.1, 0.3), "You haven't calibrated yet.\nCalibrate now?", 44)
 	ask.position = Vector3(0, 1.74, -2.15)
 	pages.prompt.add_child(ask)
-	var yes := GazePanel.new(Vector2(0.5, 0.22), "Calibrate", 40, SETUP_COLOR)
-	yes.position = Vector3(-0.3, 1.34, -2.15)
+	var yes := GazePanel.new(Vector2(0.56, 0.24), "Calibrate", 40, SETUP_COLOR)
+	yes.position = Vector3(-0.34, 1.34, -2.15)
 	_add_card(pages.prompt, yes, 1.0, func(): start_game(MAIN_GAMES[2]))
-	var no := GazePanel.new(Vector2(0.5, 0.22), "Play anyway", 40)
-	no.position = Vector3(0.3, 1.34, -2.15)
+	var no := GazePanel.new(Vector2(0.56, 0.24), "Play anyway", 40)
+	no.position = Vector3(0.34, 1.34, -2.15)
 	_add_card(pages.prompt, no, 1.0, func():
 		calib_asked = true
 		start_game(prompt_game))
@@ -544,14 +577,14 @@ func set_hud(text: String) -> void:
 		hud.visible = true
 
 
-## `result` (optional) lets a game present its own result: {headline: String,
-## is_best: bool, board: String (shown as a second panel, e.g. a leaderboard)}.
-## With a headline, the points-based "best" is not used.
+## `result` (optional) lets a game present its own result: {headline: String, is_best: bool} for a plain
+## panel, or the glanceable two-panel layout with {hero, label, title, rank, facts, record, board_title,
+## rule, rows} (see _run_panel / _board_panel; Lane Racer uses it). With either, the points-based "best" is not used.
 func finish_game(score: int, detail: String, result := {}) -> void:
 	if mode != "game":
 		return
 	mode = "result"
-	var custom := result.has("headline")
+	var custom := result.has("headline") or result.has("hero")
 	var prev := UI.get_best(current_game.ID)
 	var is_best: bool = result.get("is_best", false) if custom else (score > prev and not autotest)
 	if is_best and not custom:
@@ -563,36 +596,114 @@ func finish_game(score: int, detail: String, result := {}) -> void:
 		game.visible = current_game.ID == "gazetest"  # keep the accuracy markers visible
 
 	_face_player(result_root)
-	var text := "%s: %d\n%s\n%s" % [current_game.TITLE, score, "NEW BEST!" if is_best else "best: %d" % maxi(prev, score), detail]
-	if custom:
-		text = "%s\n%s" % [result.headline, detail]
-	var panel: GazePanel
-	if result.has("board"):
-		# Result on the left, board on the right (both within about ±17°).
-		panel = GazePanel.new(Vector2(0.66, 0.74), text, 32)
-		panel.position = Vector3(-0.36, 1.76, -2.1)
-		var board := GazePanel.new(Vector2(0.66, 0.74), result.board, 27)
-		board.position = Vector3(0.36, 1.76, -2.1)
+	var eye := result_root.to_global(Vector3(0, 1.6, 0))
+	var wide := result.has("hero")
+	if wide:
+		# A glanceable result: the run on the left (one huge number), the board on the right (a small table).
+		var run := _run_panel(result)
+		run.position = Vector3(-0.4, 1.78, -2.1)
+		result_root.add_child(run)
+		run.look_at(eye, Vector3.UP, true)
+		var board := _board_panel(result)
+		board.position = Vector3(0.4, 1.78, -2.1)
 		result_root.add_child(board)
-		board.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
+		board.look_at(eye, Vector3.UP, true)
 	else:
-		panel = GazePanel.new(Vector2(1.2, 0.5), text, 36)
+		var text := "%s: %d\n%s\n%s" % [current_game.TITLE, score, "NEW BEST!" if is_best else "best: %d" % maxi(prev, score), detail]
+		if custom:
+			text = "%s\n%s" % [result.headline, detail]
+		var panel := GazePanel.new(Vector2(1.2, 0.5), text, 36)
 		panel.position = Vector3(0, 1.72, -2.1)
-	panel.set_accent(is_best)
-	result_root.add_child(panel)
-	panel.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
+		panel.set_accent(is_best)
+		result_root.add_child(panel)
+		panel.look_at(eye, Vector3.UP, true)
 
 	var g := current_game
-	var again := GazePanel.new(Vector2(0.5, 0.16), "Play again", 36)
-	var card_y := 1.24 if result.has("board") else 1.3
-	again.position = Vector3(-0.3, card_y, -2.0)
+	var again := GazePanel.new(Vector2(0.62, 0.24), "Play again", 40)
+	var card_y := 1.18 if wide else 1.26
+	again.position = Vector3(-0.4, card_y, -2.0)
 	_add_card(result_root, again, 1.0, start_game.bind(g))
-	again.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
-	var back := GazePanel.new(Vector2(0.5, 0.16), "Menu", 36)
-	back.position = Vector3(0.3, card_y, -2.0)
+	again.look_at(eye, Vector3.UP, true)
+	var back := GazePanel.new(Vector2(0.62, 0.24), "Menu", 40)
+	back.position = Vector3(0.4, card_y, -2.0)
 	_add_card(result_root, back, 1.0, show_menu)
-	back.look_at(result_root.to_global(Vector3(0, 1.6, 0)), Vector3.UP, true)
+	back.look_at(eye, Vector3.UP, true)
 	_reset_cards(1.2)
+
+
+## A line of text on a result panel. `align`: -1 left, 0 centre, 1 right (the text starts / ends at `pos`).
+func _text(parent: Node3D, text: String, font_size: int, pos: Vector2, color := Color(0.92, 0.94, 0.97), align := 0) -> Label3D:
+	var l := Label3D.new()
+	l.text = text
+	l.font = UI.font()
+	l.font_size = font_size
+	l.pixel_size = 0.0015
+	l.outline_size = 0
+	l.modulate = color
+	l.render_priority = 2
+	l.horizontal_alignment = [HORIZONTAL_ALIGNMENT_LEFT, HORIZONTAL_ALIGNMENT_CENTER, HORIZONTAL_ALIGNMENT_RIGHT][align + 1]
+	l.position = Vector3(pos.x, pos.y, 0.004)
+	parent.add_child(l)
+	return l
+
+
+func _strip(parent: Node3D, size: Vector2, pos: Vector2, color: Color) -> void:
+	var m := MeshInstance3D.new()
+	var q := QuadMesh.new()
+	q.size = size
+	m.mesh = q
+	var sm := UI.unshaded(color)
+	sm.render_priority = 1      # over the panel's own background, under the text
+	m.material_override = sm
+	m.position = Vector3(pos.x, pos.y, 0.002)
+	parent.add_child(m)
+
+
+const GOLD := Color(1.0, 0.82, 0.3)
+const MEDALS := [Color(1.0, 0.82, 0.3), Color(0.8, 0.84, 0.9), Color(0.85, 0.55, 0.3)]
+
+## The run: {title, hero (the one big number), label (what it is), rank, facts (one short line), record}.
+func _run_panel(r: Dictionary) -> GazePanel:
+	var p := GazePanel.new(Vector2(0.74, 0.78), "", 30)
+	p.set_accent(r.get("is_best", false))
+	_text(p, r.get("title", ""), 30, Vector2(-0.33, 0.31), Color(0.75, 0.8, 0.9), -1)
+	_text(p, r.hero, 150, Vector2(0, 0.1))
+	_text(p, r.get("label", ""), 34, Vector2(0, -0.06), Color(0.75, 0.8, 0.9))
+	if int(r.get("rank", 0)) > 0:
+		_strip(p, Vector2(0.17, 0.1), Vector2(0.26, 0.31), GOLD if int(r.rank) <= 3 else Color(0.3, 0.34, 0.42))
+		_text(p, "#%d" % int(r.rank), 44, Vector2(0.26, 0.31), Color(0.08, 0.08, 0.12) if int(r.rank) <= 3 else Color(0.92, 0.94, 0.97))
+	_text(p, r.get("facts", ""), 30, Vector2(0, -0.19))
+	_text(p, r.get("record", ""), 26, Vector2(0, -0.31), GOLD)
+	return p
+
+
+## The board: {board_title, rule, rows: [{rank, name, main, sub, me}]} as a table (separate labels, so columns line up).
+func _board_panel(r: Dictionary) -> GazePanel:
+	var p := GazePanel.new(Vector2(0.74, 0.78), "", 30)
+	_text(p, r.get("board_title", "Leaderboard"), 30, Vector2(0, 0.325), Color(0.75, 0.8, 0.9))
+	_text(p, r.get("rule", ""), 22, Vector2(0, 0.275), Color(0.6, 0.65, 0.75))
+	var rows: Array = r.get("rows", [])
+	if rows.is_empty():
+		_text(p, "no runs yet", 30, Vector2(0, 0.0), Color(0.6, 0.65, 0.75))
+	var y := 0.2
+	for row: Dictionary in rows:
+		if row.get("gap", false):
+			_text(p, "...", 28, Vector2(-0.3, y + 0.01), Color(0.6, 0.65, 0.75), -1)
+			y -= 0.045
+			continue
+		var rank: int = row.rank
+		var col := Color(0.92, 0.94, 0.97)
+		if row.get("me", false):
+			_strip(p, Vector2(0.7, 0.058), Vector2(0, y), Color(GOLD, 0.92))
+			col = Color(0.08, 0.08, 0.12)
+		if rank <= 3:
+			_strip(p, Vector2(0.05, 0.044), Vector2(-0.315, y), MEDALS[rank - 1])
+		_text(p, str(rank), 28, Vector2(-0.315, y), Color(0.08, 0.08, 0.12) if rank <= 3 else col)
+		_text(p, row.name, 32, Vector2(-0.26, y), col, -1)
+		_text(p, row.main, 32, Vector2(0.16, y), col, 1)
+		_text(p, row.get("sub", ""), 22, Vector2(0.34, y), Color(col, 0.75), 1)
+		y -= 0.062
+	return p
 
 
 func _clear_game() -> void:
@@ -782,6 +893,7 @@ func _process(delta: float) -> void:
 	if mode == "game" and game:
 		game.tick(delta)
 	_update_pointer()
+	_update_exit(delta)
 	_update_cards(delta)
 
 	if hud.visible:

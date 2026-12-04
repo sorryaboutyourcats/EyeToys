@@ -106,40 +106,27 @@ static func best(level: int) -> Dictionary:
 	return a[0] if not a.is_empty() else {}
 
 
-## Top rows as text. `highlight_id` marks the new run with arrows.
-static func text(level: int, highlight_id := "") -> String:
+## The board as rows for the result screen's table: [{rank, name, main, sub, me}] (and {gap: true} before a
+## run that is outside the first `count`). `main` is what the level is ranked by; `sub` a small second
+## number: the time for catnip boards, else crashes ("+2") and M for manual gears.
+static func rows(level: int, highlight_id := "", count := 8) -> Array:
 	var a := entries(level)
-	var rule := "time + %d s per crash" % int(CRASH_PENALTY)
-	if mode(level) == "nip":
-		rule = "most catnip  ·  crash = -%d m" % int(RacerLevel.def(level).get("crash_nip", 0))
-	var lines: PackedStringArray = ["LEADERBOARD  ·  LEVEL %d" % level, rule, ""]
 	var nip := mode(level) == "nip"
-	if a.is_empty():
-		lines.append("(no runs yet)")
+	var out: Array = []
+	var row := func(i: int) -> Dictionary:
+		var e: Dictionary = a[i]
+		var sub := fmt(e.time) if nip else (("+%d" % e.crashes) if e.crashes > 0 else "")
+		if not nip and e.get("manual", false):
+			sub = (sub + " M").strip_edges()
+		return {"rank": i + 1, "name": e.name, "main": show(level, value(level, e)), "sub": sub, "me": e.id == highlight_id}
 	var shown := false
-	for i in mini(a.size(), SHOW):
-		lines.append(_row(i + 1, a[i], a[i].id == highlight_id, nip))
+	for i in mini(a.size(), count):
+		out.append(row.call(i))
 		shown = shown or a[i].id == highlight_id
 	if highlight_id != "" and not shown:
 		for i in a.size():
 			if a[i].id == highlight_id:
-				lines.append("…")
-				lines.append(_row(i + 1, a[i], true, nip))
-	lines.append("")
-	lines.append("M = manual gears   H = horn on" if level == 1 else "")
-	return "\n".join(lines)
-
-
-static func _row(rank: int, e: Dictionary, mark: bool, nip := false) -> String:
-	if nip:      # catnip first, then the time
-		var sn := "%d. %s  %s m   %s%s" % [rank, e.name, thousands(float(e.get("score", 0))), fmt(e.time),
-("  %d cr." % e.crashes) if e.crashes > 0 else ""]
-		return ("▶ " + sn + " ◀") if mark else sn
-	var crash := ""
-	if e.crashes > 0:
-		crash = "  (%s +%d)" % [fmt(e.time), e.crashes]
-	var tags := ("M" if e.get("manual", false) else "") + ("H" if e.get("horn", false) else "")
-	var s := "%d. %s  %s%s%s" % [rank, e.name, fmt(e.total), crash, ("  " + tags) if tags != "" else ""]
-	if e.has("nip"):      # (level 3) catnip mowed, for show: it does not change the ranking
-		s += "  · nip %d m" % int(e.nip)
-	return ("▶ " + s + " ◀") if mark else s
+				out.pop_back()      # (keep the table the same height)
+				out.append({"gap": true})
+				out.append(row.call(i))
+	return out

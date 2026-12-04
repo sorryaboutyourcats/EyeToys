@@ -1,13 +1,15 @@
 extends Node3D
 ## FIRE & ICE PANDA - a panda throws fireballs and snowballs at you. Look at a
-## ball and pull a trigger: LEFT trigger shoots fire (melts snowballs), RIGHT
-## trigger shoots ice (puts out fireballs). Your eyes choose the target; the
-## controller only chooses the element. Wrong element: the ball grows and
-## speeds up. Desktop: F = fire, I = ice.
+## ball and WINK: the LEFT eye shoots fire (melts snowballs), the RIGHT eye
+## shoots ice (puts out fireballs). Eyes only: your gaze chooses the target, the
+## wink chooses the element (eyelid data from SteamVR's OSC, as in Lane Racer).
+## Wrong element: the ball grows and speeds up.
+## Dev keys on desktop: H / G = left / right wink, F / I = fire / ice.
 
 const ID := "fireice"
 const TITLE := "Fire & Ice Panda"
-const BLURB := "Look at a ball and pull:\nLEFT trigger = fire (melts snow)\nRIGHT trigger = ice (douses fire)"
+const BLURB := "Look at a ball and wink:\nLEFT eye = fire (melts snow)\nRIGHT eye = ice (douses fire)"
+const WINK_S := 0.1           # one eye must stay shut this long (a blink shuts both, so it never fires)
 
 const PANDA_DIST := 5.0
 const BALL_RADIUS := 0.12
@@ -37,6 +39,10 @@ var score := 0
 var lives := 3
 var combo := 0
 var last_shot := ""
+var wink_t := [0.0, 0.0]      # how long the left / right eye has been winking
+var wink_fired := [false, false]
+var shot_panel: GazePanel     # "FIRE!" / "ICE!" flashes over the panda when a wink fires
+var shot_t := 0.0
 var beams: Array = []
 var hurt: MeshInstance3D
 var hurt_flash := 0.0
@@ -72,7 +78,14 @@ func start(p_ctx) -> void:
 
 	_build_panda()
 
-	setup_panel = GazePanel.new(Vector2(1.2, 0.36), "LEFT trigger = FIRE  (melts snowballs)\nRIGHT trigger = ICE  (puts out fireballs)\nLook at the ball you want to hit.", 32)
+	var note := "" if (ctx.has_eyelid_data() or not gaze.xr_active) else "\n(No eyelid data: turn on OSC in SteamVR's Steam Link settings.)"
+	setup_panel = GazePanel.new(Vector2(1.3, 0.42), "Wink LEFT eye = FIRE  (melts snowballs)\nWink RIGHT eye = ICE  (puts out fireballs)\nLook at the ball you want to hit.%s" % note, 32)
+	shot_panel = GazePanel.new(Vector2(0.6, 0.2), "", 70, Color(0, 0, 0, 0))
+	shot_panel.label.outline_size = 20
+	shot_panel.label.outline_modulate = Color(0, 0, 0, 0.8)
+	shot_panel.scale = Vector3.ONE * 3.5      # (it hangs over the panda, 5 m away)
+	shot_panel.visible = false
+	add_child(shot_panel)
 	add_child(setup_panel)
 	setup_panel.global_position = UI.place(center, base_yaw, 0, 9, 2.0)
 	setup_panel.look_at(center, Vector3.UP, true)
@@ -276,17 +289,44 @@ func _hit(b: Dictionary) -> void:
 
 # ---------------------------------------------------------------- commands
 
+## Winks: left eye shut + right eye open = fire; right shut + left open = ice. Once per wink.
+func _winks(delta: float) -> void:
+	var op: Vector2 = ctx.eye_openness()
+	var winking := [op.x < 0.3 and op.y > 0.7, op.y < 0.3 and op.x > 0.7]
+	for i in 2:
+		if winking[i]:
+			wink_t[i] += delta
+			if wink_t[i] > WINK_S and not wink_fired[i]:
+				wink_fired[i] = true
+				_command("fire" if i == 0 else "ice", "left_hand" if i == 0 else "right_hand")
+		else:
+			wink_t[i] = 0.0
+			wink_fired[i] = false
+
+
+## Dev only (desktop keys F / I and the autotest): the controllers do nothing in the headset.
 func on_button(button: String, hand: String) -> bool:
-	if button != "trigger_click":
+	if button != "trigger_click" or gaze.xr_active:
 		return false
 	_command("fire" if hand == "left_hand" else "ice", hand)
 	return true
+
+
+## Where a shot starts: just below the eye that winked.
+func _muzzle(hand: String) -> Vector3:
+	return gaze.head_origin + gaze.head_basis * Vector3(-0.2 if hand == "left_hand" else 0.2, -0.25, -0.3)
 
 
 func _command(word: String, hand: String) -> void:
 	if state != "play":
 		return
 	last_shot = word.to_upper()
+	shot_panel.set_text("FIRE!" if word == "fire" else "ICE!")
+	shot_panel.label.modulate = Color(1.0, 0.55, 0.15) if word == "fire" else Color(0.6, 0.9, 1.0)
+	shot_panel.global_position = panda.global_position + Vector3(0, 2.45, 0)
+	shot_panel.look_at(gaze.head_origin, Vector3.UP, true)
+	shot_t = 0.6
+	print("[fireice] %s" % word)
 	# Target: the ball you have been looking at (eyes pick, the trigger fires).
 	var target: Dictionary = {}
 	var best := -INF
@@ -305,10 +345,10 @@ func _command(word: String, hand: String) -> void:
 				target = b
 	if target.is_empty():
 		# Nothing under your gaze: shoot where you're looking anyway.
-		_beam(ctx.hand_position(hand), gaze.point_at(4.0), word)
+		_beam(_muzzle(hand), gaze.point_at(4.0), word)
 		ctx.sfx.play("tick")
 		return
-	_beam(ctx.hand_position(hand), _ball_pos(target), word)
+	_beam(_muzzle(hand), _ball_pos(target), word)
 	var correct: bool = (word == "fire" and target.kind == "snow") or (word == "ice" and target.kind == "fire")
 	if correct:
 		combo += 1
@@ -331,7 +371,7 @@ func _command(word: String, hand: String) -> void:
 
 
 func _beam(from: Vector3, to: Vector3, word: String) -> void:
-	# A quick streak from the controller to the target, fading over 0.25 s.
+	# A quick streak from below the winking eye to the target, fading over 0.25 s.
 	var im := ImmediateMesh.new()
 	var mi := MeshInstance3D.new()
 	mi.mesh = im
@@ -415,6 +455,9 @@ func tick(delta: float) -> void:
 		return
 
 	time += delta
+	_winks(delta)
+	shot_t -= delta
+	shot_panel.visible = shot_t > 0.0
 	_update_throw(delta)
 	_update_balls(delta)
 	ctx.set_hud("%d   lives %d   combo x%d\nlast shot: %s" % [score, lives, combo, last_shot if last_shot != "" else "-"])

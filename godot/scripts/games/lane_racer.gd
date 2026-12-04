@@ -6,7 +6,7 @@ extends Node3D
 ##   Optional manual gears: wink your RIGHT eye to shift up. Shift in the
 ##   green zone for a Perfect Shift (speed kick).
 ## Near misses (passing close at speed) give a speed kick: risk vs. reward.
-## Optional horn: wink your LEFT eye to honk. Cars with a green roof light (the
+## Horn (always on in level 1): wink your LEFT eye to honk. Cars with a green roof light (the
 ## same cars every run) pull over to the next lane when honked at.
 ## Leaderboard (scripts/racer/racer_board.gd): time + 10 s per crash (level 3: most catnip).
 ##
@@ -15,8 +15,8 @@ extends Node3D
 ## lane has a ramp over the train. The player never steers: the world scrolls
 ## and turns under the car.
 ##
-## Three looks (scripts/racer/racer_style.gd): cel, ps1, rain. Switch on the
-## intro screen, or live with the B/Y controller button (desktop: V).
+## Three looks (scripts/racer/racer_style.gd): cel, ps1, rain. Players get the saved one (rain by
+## default); V on desktop cycles them (dev only).
 ##
 ## Levels (scripts/racer/racer_level.gd): the same rules in different worlds.
 ## Level 1 = the city described above. Level 2 = Koi River: a koi in an ink-wash
@@ -126,6 +126,8 @@ var pickups := 0
 var has_ramp := true        # the level has the ramp / gate crossing at track.jump_s
 var leap := {}              # empty = left wink is the horn
 var leap_cool := 0.0
+var leaps_ok := 0           # leaps that cleared something (an obstacle or a fish): level 2 counts these, not crashes
+var leap_over := false      # this leap has passed over something
 var lwink_fired := false
 var obstacles: Array = []   # {s, depth, lanes, kind, hit, warned}
 var no_jump := false        # dev (--racer-nojump): the autopilot never leaps
@@ -219,7 +221,6 @@ var rpm_fill_mat: StandardMaterial3D
 var green_zone: MeshInstance3D
 var intro_panel: GazePanel
 var intro_cards: Array[GazePanel] = []
-var style_card: GazePanel
 var engine_level := 1.0     # (fades out past the finish line)
 var air_mute := 0.0         # 0..1: the engine sound is muted while the vehicle is in the air
 var engine: AudioStreamPlayer    # EngineSound, WaterSound or MowerSound (same controls: rpm, throttle, level)
@@ -286,7 +287,7 @@ func start(p_ctx) -> void:
 		obstacles.append(ob)
 	live_traffic = L.get("live_traffic", false)
 	manual = L.gears and (UI.get_setting("laneracer", "manual", false) or hold_revs)
-	horn = UI.get_setting("laneracer", "horn", true) and L.get("horn", true)
+	horn = L.get("horn", true)      # where a level has a horn it is always on (no option)
 	trng.seed = L.traffic_seed
 	qrng.seed = L.queue_seed
 	ctx.set_env_props_visible(false)
@@ -484,25 +485,12 @@ func _cycle_style() -> void:
 	UI.set_setting("laneracer", "style", id)
 	_apply_style(id)
 	_place_world()
-	if style_card:
-		style_card.set_text(_style_text())
 	if state != "intro":
 		_msg("Style: %s" % RacerStyle.NAMES[id], 1.0)
 
 
-func _style_text() -> String:
-	return "Style: %s\n(B / Y button or V: next)" % RacerStyle.NAMES[style.id]
-
-
-## B / Y cycles the look (and so does V on desktop). Returning true keeps main
-## from treating the button as "back to menu".
-func on_button(button: String, _hand: String) -> bool:
-	if button == "by_button":
-		_cycle_style()      # (does nothing in a level with one look; still not "back to menu")
-		return true
-	return false
-
-
+## (Dev) V on desktop cycles the look. Players get the saved look (rain by default): there is no style
+## card and no controller button any more.
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
 		_cycle_style()
@@ -602,10 +590,11 @@ func _update_dashboard() -> void:
 		dash.label.modulate = Color(1, 1, 1).lerp(Color(0.8, 1.0, 0.45), count_pulse)
 	elif L.gears:
 		var gear_txt := "%d%s" % [gear + 1, " (wink R)" if manual else ""]
-		dash.set_text("%3d km/h    gear %s\n%.2f km left    %s    crashes %d" % [roundi(kmh), gear_txt, left / 1000.0, _fmt_time(race_t), crashes])
+		dash.set_text("%s    gear %s\n%s left    %s    crashes %d" % [UI.fmt_speed(kmh / 3.6), gear_txt, UI.fmt_dist(left), _fmt_time(race_t), crashes])
 	else:
 		var count: String = ("    %s" % (str(L.text.count) % _thousands(city.mowed))) if L.text.has("count") else ""
-		dash.set_text("%3d km/h%s\n%.2f km left    %s    crashes %d" % [roundi(kmh), count, left / 1000.0, _fmt_time(race_t), crashes])
+		var third := ("leaps %d" % leaps_ok) if L.get("hud", "") == "leaps" else ("crashes %d" % crashes)
+		dash.set_text("%s%s\n%s left    %s    %s" % [UI.fmt_speed(kmh / 3.6), count, UI.fmt_dist(left), _fmt_time(race_t), third])
 		count_pulse = maxf(0.0, count_pulse - get_process_delta_time() * 2.5)
 		dash.label.modulate = Color(1, 1, 1).lerp(Color(0.75, 1.0, 0.5), count_pulse)
 	var frac := clampf((rpm - 1000.0) / 8000.0, 0.0, 1.0)
@@ -649,45 +638,30 @@ func _show_intro() -> void:
 		rule = "A crash costs %d m of catnip." % int(L.get("crash_nip", 0))
 	intro_panel = GazePanel.new(Vector2(1.6, 0.56), "LANE RACER  ·  LEVEL %d: %s\n%s\n%s%s%s" % [level, str(L.name).to_upper(), L.text.intro, rule, best_txt, note], 26)
 	anchor.add_child(intro_panel)
-	intro_panel.position = UI.place(c, 0.0, 0.0, 9.0, 2.4)
+	intro_panel.position = UI.place(c, 0.0, 0.0, 11.0, 2.4)
 	intro_panel.look_at(anchor.to_global(c), Vector3.UP, true)
 	dash.visible = false
-	# Cards: Start in the middle; Gears and Style only where the level has them; Level and Horn below.
-	var start_card := GazePanel.new(Vector2(0.46, 0.18), "Start", 40)
+	# Big cards, well apart: Start in the middle; below it Gears (where the level has them) and the level switch.
+	var solid := Color(0.08, 0.09, 0.13, 0.96)
+	var start_card := GazePanel.new(Vector2(0.8, 0.28), "Start", 64, solid)
 	ctx.add_card(anchor, start_card, 0.8, _start_countdown)
 	start_card.position = UI.place(c, 0.0, 0.0, -4.0, 2.4)
 	intro_cards.append(start_card)
 	if L.gears:
-		var gears_card := GazePanel.new(Vector2(0.54, 0.18), "", 26)
+		var gears_card := GazePanel.new(Vector2(0.7, 0.24), "", 40, solid)
 		var set_gears_text := func():
-			gears_card.set_text("Gears: MANUAL\n(wink your right eye)" if manual else "Gears: AUTO")
+			gears_card.set_text("Gears: MANUAL" if manual else "Gears: AUTO")
 		set_gears_text.call()
 		ctx.add_card(anchor, gears_card, 0.8, func():
 			manual = not manual
 			UI.set_setting("laneracer", "manual", manual)
 			set_gears_text.call())
-		gears_card.position = UI.place(c, 0.0, -14.0, -4.0, 2.4)
+		gears_card.position = UI.place(c, 0.0, -11.0, -13.0, 2.4)
 		intro_cards.append(gears_card)
-	if (L.styles as Array).size() > 1:
-		style_card = GazePanel.new(Vector2(0.54, 0.18), _style_text(), 26)
-		ctx.add_card(anchor, style_card, 0.8, _cycle_style)
-		style_card.position = UI.place(c, 0.0, 14.0, -4.0, 2.4)
-		intro_cards.append(style_card)
-	var level_card := GazePanel.new(Vector2(0.62, 0.18), "%s\n(look: next level)" % RacerLevel.label(level), 26)
+	var level_card := GazePanel.new(Vector2(0.7, 0.24), "Next level", 40, solid)
 	ctx.add_card(anchor, level_card, 0.9, _next_level)
-	level_card.position = UI.place(c, 0.0, -9.0, -9.5, 2.4)
+	level_card.position = UI.place(c, 0.0, 11.0 if L.gears else 0.0, -13.0, 2.4)
 	intro_cards.append(level_card)
-	if L.get("horn", true):
-		var horn_card := GazePanel.new(Vector2(0.62, 0.18), "", 26)
-		var set_horn_text := func():
-			horn_card.set_text(str(L.text.horn_on) if horn else "%s: OFF" % L.text.get("horn_name", "Horn" if level == 1 else "Splash"))
-		set_horn_text.call()
-		ctx.add_card(anchor, horn_card, 0.8, func():
-			horn = not horn
-			UI.set_setting("laneracer", "horn", horn)
-			set_horn_text.call())
-		horn_card.position = UI.place(c, 0.0, 9.0, -9.5, 2.4)
-		intro_cards.append(horn_card)
 	for card in intro_cards:
 		card.look_at(anchor.to_global(c), Vector3.UP, true)
 
@@ -708,7 +682,6 @@ func _start_countdown() -> void:
 	for c in intro_cards:
 		ctx.remove_card(c)
 	intro_cards.clear()
-	style_card = null
 	intro_panel.queue_free()
 	dash.visible = true
 	state = "countdown"
@@ -797,6 +770,7 @@ func _leap() -> void:
 		ctx.sfx.play("tick")
 		return
 	airborne = true
+	leap_over = false
 	jumps += 1
 	leap_cool = leap.cooldown
 	speed = maxf(speed, leap.min_speed)
@@ -1479,6 +1453,9 @@ func _train(delta: float) -> void:
 		if car_y <= 0.0:
 			car_y = 0.0
 			airborne = false
+			if not leap.is_empty() and leap_over:
+				leaps_ok += 1
+				print("[racer] leap cleared #%d (landed at %.0f m)" % [leaps_ok, dist])
 			land_t = 0.0
 			_snd("land")
 			if has_ramp:       # (a leap you can make any time earns no speed)
@@ -1692,6 +1669,8 @@ func _obstacles(_delta: float) -> void:
 		# The koi is about 6 m long: nose 2.6 m ahead of its middle, tail 3 m behind.
 		if autopilot and not no_jump and not airborne and leap_cool <= 0.0 and d > 2.6 and d - 2.6 <= maxf(speed, leap.min_speed) * air * 0.38:
 			_leap()
+		if airborne and dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth) and car_y >= float(leap.clear):
+			leap_over = true
 		if not o.hit and dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth) and car_y < float(leap.clear):
 			o.hit = true
 			crashes += 1
@@ -1910,6 +1889,8 @@ func _update_traffic(delta: float) -> void:
 			var dz: float = t.z - CAR_Z
 			var reach: float = (t.len + 4.4) * 0.5
 			# A car mostly behind us never crashes into us: it stopped short (see _stop_short).
+			if airborne and not leap.is_empty() and car_y > 0.8 and t.y < 0.8 and absf(dz) < reach and absf(t.x - car_x) < 1.9:
+				leap_over = true      # leaping over a fish counts as a successful leap too
 			if state == "race" and invuln <= 0.0 and not airborne and car_y < 0.8 and t.y < 0.8 and absf(dz) < reach and dz < reach * 0.35 and absf(t.x - car_x) < 1.9:
 				_crash(t)
 			elif not t.passed and dz > reach:
@@ -2132,7 +2113,7 @@ func _submit(who: String) -> void:
 	var rank := 0
 	if who != "":
 		var entry := {"name": who, "time": snappedf(race_t, 0.01), "crashes": crashes, "total": snappedf(RacerBoard.total(race_t, crashes), 0.01),
-			"manual": manual, "horn": horn, "style": style.id, "date": Time.get_datetime_string_from_system(false, true)}
+			"manual": manual, "style": style.id, "leaps": leaps_ok, "date": Time.get_datetime_string_from_system(false, true)}
 		if L.text.has("count"):
 			entry["nip"] = int(city.mowed)
 			entry["score"] = int(tot)
@@ -2143,24 +2124,24 @@ func _submit(who: String) -> void:
 	ctx.set_rig_offset(Vector3.ZERO)
 	if not gaze.xr_active:
 		ctx.desktop_camera.rotation.x = 0.0
-	var headline := "%s   %s" % [RacerBoard.show(level, tot), ("#%d" % rank) if rank > 0 else ""]
+	# The result: one big number (what the level is ranked by), one line of facts, the record, and the board.
+	var crash_txt := "%d crash%s" % [crashes, "" if crashes == 1 else "es"]
+	var res := {"title": str(L.name), "rank": rank, "is_best": rank == 1,
+		"board_title": "Leaderboard", "rows": RacerBoard.rows(level, id)}
 	if nip_rank:
-		headline = "%s of catnip   %s\nin %s" % [RacerBoard.show(level, tot), ("#%d" % rank) if rank > 0 else "", _fmt_time(race_t)]
-		if crashes > 0:
-			headline += "\n%s m - %d crash%s × %d m" % [_thousands(city.mowed), crashes, "" if crashes == 1 else "es", int(L.get("crash_nip", 0))]
-	elif crashes > 0:
-		headline += "\n%s + %d crash%s × 10 s" % [_fmt_time(race_t), crashes, "" if crashes == 1 else "es"]
-	var counted := ""
-	if nip_rank:
-		counted = "fresh %s m + baby %s m × 2 · " % [_thousands(city.mowed_fresh), _thousands(city.mowed_baby)]
-	elif L.text.has("counted"):
-		counted = str(L.text.counted) % _thousands(city.mowed) + " · "
-	var detail := "%stop %d km/h · %d near misses%s%s%s%s%s" % [counted,
-		roundi(top_speed * 3.6 * float(L.speed_scale)), near_misses,
-		(" · %d perfect shifts" % perfect_shifts) if manual else "",
-		(" · %d %s" % [pickups, L.text.get("pickups", "boosts")]) if pickups > 0 else "",
-		(" · %d boost%s" % [boosts, "" if boosts == 1 else "s"]) if boosts > 0 else "",
-		((" · %d %s" % [jumps, L.text.jumps]) if L.text.has("jumps") else (" · %s" % L.text.jumped)) if jumps > 0 else "",
-		(" · %d %s%s" % [honks, L.text.honks, "" if honks == 1 else ("es" if level == 2 else "s")]) if horn and honks > 0 else ""]
-	ctx.finish_game(roundi(tot * 10.0), detail, {"headline": "LANE RACER  ·  LEVEL %d: %s\n%s" % [level, str(L.name).to_upper(), headline],
-		"is_best": rank == 1, "board": RacerBoard.text(level, id)})
+		res["hero"] = _thousands(tot)
+		res["label"] = "m of catnip"
+		res["facts"] = "%s%s" % [_fmt_time(race_t), ("  ·  %s (-%d m)" % [crash_txt, int(L.get("crash_nip", 0)) * crashes]) if crashes > 0 else "  ·  no crashes"]
+		res["rule"] = "most catnip"
+	else:
+		res["hero"] = RacerBoard.fmt(tot)
+		res["label"] = "time" if crashes == 0 else "%s + %s × 10 s" % [_fmt_time(race_t), crash_txt]
+		res["rule"] = "time + 10 s per crash"
+		if L.get("hud", "") == "leaps":
+			res["facts"] = "%d leap%s cleared  ·  %s" % [leaps_ok, "" if leaps_ok == 1 else "s", crash_txt if crashes > 0 else "no crashes"]
+		else:
+			res["facts"] = "top %s  ·  %d near miss%s" % [UI.fmt_speed(top_speed * float(L.speed_scale)), near_misses, "" if near_misses == 1 else "es"]
+	var best := RacerBoard.best(level)
+	if not best.is_empty():
+		res["record"] = "Record:  %s  %s" % [best.name, RacerBoard.show(level, RacerBoard.value(level, best))]
+	ctx.finish_game(roundi(tot * 10.0), "", res)
