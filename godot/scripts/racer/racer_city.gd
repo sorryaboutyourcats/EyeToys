@@ -16,6 +16,7 @@ const NEON := [Color(1.0, 0.15, 0.6), Color(0.1, 0.9, 1.0), Color(1.0, 0.85, 0.1
 const SHOPS := ["NOODLE HAUS", "KITE RECORDS", "24H MART", "PIXEL PAWN", "LUNA DINER", "VOLT GARAGE", "TOKI ARCADE", "MOTH CAFE", "ZEPHYR TIRES", "ORBIT LAUNDRY", "BYTE BURGER", "RAMEN 88", "GECKO GYM", "PAPAYA BAR", "COMET COMICS", "SODA & VINYL"]
 const BLADES := ["HOTEL", "BAR", "ARCADE", "SUSHI", "KARAOKE", "PAWN", "DINER", "CLUB 9", "TATTOO", "OPEN"]
 const BILLBOARDS := [["ZAP! COLA", "taste the lightning"], ["HYPERION TIRES", "grip the night"], ["DRIFT FM 99.9", "all night radio"], ["GLOW GUM", "chew bright"], ["MOONBEAM MOTEL", "vacancy"], ["KOI AIRLINES", "fly tonight"]]
+const FLUSH := 70                # parts copied into a chunk's mesh per frame while racing
 const CROSS_HW := 7.0            # half the gap a cross street leaves between the buildings
 const CROSS_LEN := 62.0          # how far a side street runs before a block closes the view
 const TRAIN_CARS := 14
@@ -31,6 +32,8 @@ var flashers: Array = []         # [node A, node B] pairs that blink alternately
 var _bld := [[], []]             # per side: {s, d, w, h, i}
 var _median: Array = []
 var _features: Array = []        # [s, kind, data]
+var _job: Array = []             # the chunk being built: its remaining steps (Callables)
+var _job_root: Node3D
 var obstacles: Array = []        # things to leap over (level 2)
 var cutting_baby := false        # ... and it is baby catnip (worth double)
 var mowed_fresh := 0.0           # metres of first-growth catnip mowed
@@ -111,6 +114,7 @@ func clear() -> void:
 		if is_instance_valid(n):
 			n.queue_free()
 	chunks.clear()
+	_job.clear()
 	train_cars.clear()
 	flashers.clear()
 
@@ -140,40 +144,82 @@ func update(dist: float, max_new := 1) -> void:
 	for i in chunks.keys():
 		if i < first or i > last:
 			var n: Node3D = chunks[i]
+			if n == _job_root:
+				_job.clear()
 			n.queue_free()
 			chunks.erase(i)
-	for i in range(first, last + 1):
-		if not chunks.has(i):
-			chunks[i] = _build_chunk(i)
-			max_new -= 1
-			if max_new <= 0:
-				return
+	if max_new > 1:      # (start, style switch) build everything that is missing right now
+		_run_job(99)
+		for i in range(first, last + 1):
+			if not chunks.has(i):
+				_start_chunk(i)
+				_run_job(99)
+		return
+	# While racing: a chunk is built in small steps, one step a frame, far ahead in the fog. A whole chunk in
+	# one frame took 15-35 ms (several dropped frames in the headset every 120 m).
+	if _job.is_empty():
+		for i in range(first, last + 1):
+			if not chunks.has(i):
+				_start_chunk(i)
+				break
+	_run_job(1)
+
+
+func _start_chunk(i: int) -> void:
+	var root := Node3D.new()
+	root.name = "chunk%d" % i
+	world.add_child(root)
+	chunks[i] = root
+	_job_root = root
+	_job = _chunk_steps(i, root)
+
+
+func _flush_step(b: RacerGeo.Batch) -> void:
+	if b.flush(FLUSH) > 0:
+		_job.push_front(_flush_step.bind(b))
+
+
+func _run_job(steps: int) -> void:
+	while steps > 0 and not _job.is_empty():
+		var c0 := Time.get_ticks_usec()
+		(_job.pop_front() as Callable).call()
+		RacerGeo.prof.append("chunk step -%d %.1f ms" % [_job.size(), (Time.get_ticks_usec() - c0) / 1000.0])
+		steps -= 1
 
 
 # ---------------------------------------------------------------- chunk
 
-func _build_chunk(i: int) -> Node3D:
-	var root := Node3D.new()
-	root.name = "chunk%d" % i
-	world.add_child(root)
+## The steps that build chunk i under `root`, in the order the one-go builder used (so the result is the same).
+func _chunk_steps(i: int, root: Node3D) -> Array:
 	var s0 := i * CH
 	var s1 := s0 + CH
-	_ground(root, s0, s1)
 	var b := RacerGeo.Batch.new(style)
+	var steps: Array = [func() -> void: _ground(root, s0, s1)]
 	for side in 2:
+		# Buildings: a few per step.
+		var mine: Array = []
 		for bd in _bld[side]:
 			if bd.s >= s0 and bd.s < s1:
-				_building(b, -1.0 if side == 0 else 1.0, bd)
-	for bd in _median:
-		if bd.s >= s0 and bd.s < s1:
-			_median_building(b, bd)
-	_furniture(b, i, s0, s1)
-	for f in _features:
-		var fs: float = f[0]
-		if fs >= s0 and fs < s1:
-			_feature(b, root, fs, f[1], f[2])
-	b.build(root)
-	return root
+				mine.append(bd)
+		for k in range(0, mine.size(), 3):
+			var part: Array = mine.slice(k, k + 3)
+			steps.append(func() -> void:
+				for bd in part:
+					_building(b, -1.0 if side == 0 else 1.0, bd))
+	steps.append(func() -> void:
+		for bd in _median:
+			if bd.s >= s0 and bd.s < s1:
+				_median_building(b, bd))
+	steps.append(func() -> void: _furniture(b, i, s0, s1))
+	steps.append(func() -> void:
+		for f in _features:
+			var fs: float = f[0]
+			if fs >= s0 and fs < s1:
+				_feature(b, root, fs, f[1], f[2]))
+	# Copy the parts into the merged mesh, FLUSH at a time (this step repeats itself until all are in).
+	steps.append(_flush_step.bind(b))
+	steps.append(func() -> void: b.build(root))
+	return steps
 
 
 # ---------------------------------------------------------------- ground ribbons

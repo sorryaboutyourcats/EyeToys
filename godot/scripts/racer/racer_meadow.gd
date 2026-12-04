@@ -295,6 +295,7 @@ func update(dist: float, max_new := 1) -> void:
 	for i in range(first, last + 1):
 		if not _segs.has(i):
 			_segs[i] = _build_seg(i)
+			RacerGeo.prof.append("catnip strip")
 			if max_new <= 1:
 				return
 

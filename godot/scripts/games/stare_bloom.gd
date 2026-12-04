@@ -4,7 +4,7 @@ extends Node3D
 ## and trippier. Look somewhere new and that spot gets its own style and colour
 ## family (drip, twirl, ripples, kaleidoscope, melt). Old blooms fade slowly.
 ## Your eyes also leave a glowing rainbow trail: move them in a circle and a
-## circle is drawn. No score and no text; the Exit card at the bottom (or Esc) returns to the menu.
+## circle is drawn. No score and no text; a small Exit card on the floor (or Esc) returns to the menu.
 
 const ID := "bloom"
 const TITLE := "Stare Bloom"
@@ -80,10 +80,14 @@ func start(p_ctx) -> void:
 	next_family = randi() % 6
 	if not ctx.passthrough_active:
 		print("[bloom] passthrough isn't available here: the virtual room is shown")
-	# No text on screen: only a small Exit card at the bottom (look at it to go back to the menu).
-	var exit := GazePanel.new(Vector2(0.3, 0.16), "Exit", 40)
+	# No text on screen: only a small Exit card lying on the floor in front of you, tilted up at you
+	# (about 45 degrees down; look at it to go back to the menu).
+	var exit := GazePanel.new(Vector2(0.16, 0.085), "Exit", 22)
+	exit.ring.scale = Vector3.ONE * 0.45
+	exit.ring.position = Vector3(0.055, 0.02, 0.006)
 	ctx.add_card(self, exit, 1.0, ctx.show_menu)
-	exit.global_position = UI.place(gaze.head_origin, UI.yaw_of(gaze.head_dir), 0.0, -17.0, 1.6)
+	var down := atan2(gaze.head_origin.y - 0.03, 1.5)      # so it lands on the floor 1.5 m ahead
+	exit.global_position = UI.place(gaze.head_origin, UI.yaw_of(gaze.head_dir), 0.0, -rad_to_deg(down), 1.5 / cos(down))
 	exit.look_at(gaze.head_origin, Vector3.UP, true)
 
 

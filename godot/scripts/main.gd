@@ -90,6 +90,7 @@ func _ready() -> void:
 	add_child(gaze)
 	sfx = Sfx.new()
 	add_child(sfx)
+	sfx.prewarm()      # render every sound in the background now, so none is built in the middle of a game
 	osc = OscReceiver.new()
 	add_child(osc)
 	_build_world()
@@ -579,7 +580,7 @@ func set_hud(text: String) -> void:
 
 ## `result` (optional) lets a game present its own result: {headline: String, is_best: bool} for a plain
 ## panel, or the glanceable two-panel layout with {hero, label, title, rank, facts, record, board_title,
-## rule, rows} (see _run_panel / _board_panel; Lane Racer uses it). With either, the points-based "best" is not used.
+## rule, rows, next: {label, call} = an extra card between Play again and Menu} (see _run_panel / _board_panel; Lane Racer uses it). With either, the points-based "best" is not used.
 func finish_game(score: int, detail: String, result := {}) -> void:
 	if mode != "game":
 		return
@@ -619,13 +620,22 @@ func finish_game(score: int, detail: String, result := {}) -> void:
 		panel.look_at(eye, Vector3.UP, true)
 
 	var g := current_game
-	var again := GazePanel.new(Vector2(0.62, 0.24), "Play again", 40)
+	# Cards under the result: Play again, (a game's own extra card, e.g. "Next level",) Menu.
+	var extra: Dictionary = result.get("next", {})
+	var card_w := 0.5 if not extra.is_empty() else 0.62
+	var card_x := 0.6 if not extra.is_empty() else 0.4
+	var again := GazePanel.new(Vector2(card_w, 0.24), "Play again", 40)
 	var card_y := 1.18 if wide else 1.26
-	again.position = Vector3(-0.4, card_y, -2.0)
+	again.position = Vector3(-card_x, card_y, -2.0)
 	_add_card(result_root, again, 1.0, start_game.bind(g))
 	again.look_at(eye, Vector3.UP, true)
-	var back := GazePanel.new(Vector2(0.62, 0.24), "Menu", 40)
-	back.position = Vector3(0.4, card_y, -2.0)
+	if not extra.is_empty():
+		var more := GazePanel.new(Vector2(card_w, 0.24), extra.label, 40)
+		more.position = Vector3(0, card_y, -2.0)
+		_add_card(result_root, more, 1.0, extra.call)
+		more.look_at(eye, Vector3.UP, true)
+	var back := GazePanel.new(Vector2(card_w, 0.24), "Menu", 40)
+	back.position = Vector3(card_x, card_y, -2.0)
 	_add_card(result_root, back, 1.0, show_menu)
 	back.look_at(eye, Vector3.UP, true)
 	_reset_cards(1.2)

@@ -5,6 +5,7 @@ extends RefCounted
 ## mesh with one surface per material (few draw calls, no node per box).
 
 static var _cache := {}
+static var prof: Array = []      # dev: notes about heavy work done this frame (see lane_racer.gd tick)
 
 
 static func quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3,
@@ -165,6 +166,8 @@ class Batch:
 	var _mirror := {}                  # Material -> SurfaceTool
 	var _halos: Array = []             # [position, color, size]
 	var _labels: Array = []            # [text, transform, height, color, outline, line spacing]
+	var _ops: Array = []               # parts noted by add(): [tools, material, mesh, surface, transform]
+	var _next := 0
 
 	func _init(p_style: RacerStyle) -> void:
 		style = p_style
@@ -176,11 +179,25 @@ class Batch:
 			d[mat] = st
 		return d[mat]
 
+	## Parts are only noted here; the (slow) copying into the merged mesh happens in flush(), which a
+	## builder can call a little at a time, over several frames. The order is kept, so the mesh is the same.
 	func add(mesh: Mesh, local: Transform3D, mat: Material) -> void:
 		var t := xf * local
-		_tool(_tools, mat).append_from(mesh, 0, t)
+		_ops.append([_tools, mat, mesh, 0, t])
 		if style.reflects(mat):
-			_tool(_mirror, style.mirror_of(mat)).append_from(mesh, 0, RacerGeo.FLIP_Y * t)
+			_ops.append([_mirror, style.mirror_of(mat), mesh, 0, RacerGeo.FLIP_Y * t])
+
+	## Copy up to `count` noted parts into the merged mesh. Returns how many are still waiting.
+	func flush(count := 1 << 30) -> int:
+		var end := mini(_ops.size(), _next + count)
+		while _next < end:
+			var o: Array = _ops[_next]
+			_tool(o[0], o[1]).append_from(o[2], o[3], o[4])
+			_next += 1
+		if _next >= _ops.size():
+			_ops.clear()
+			_next = 0
+		return _ops.size() - _next
 
 	func box(size: Vector3, pos: Vector3, mat: Material, rot := Basis.IDENTITY) -> void:
 		add(RacerGeo.box(size), Transform3D(rot, pos), mat)
@@ -220,6 +237,7 @@ class Batch:
 	## Finish as reusable data instead of nodes: {mesh, mirror, halos, labels}.
 	## Cache it and stamp copies with add_parts() or RacerGeo.instance_parts().
 	func parts() -> Dictionary:
+		flush()
 		return {"mesh": _commit(_tools), "mirror": _commit(_mirror), "halos": _halos, "labels": _labels}
 
 	## Merge previously built parts into this batch at `local`.
@@ -227,11 +245,11 @@ class Batch:
 		var t := xf * local
 		var mesh: ArrayMesh = p.mesh
 		for si in mesh.get_surface_count():
-			_tool(_tools, mesh.surface_get_material(si)).append_from(mesh, si, t)
+			_ops.append([_tools, mesh.surface_get_material(si), mesh, si, t])
 		var mir: ArrayMesh = p.mirror
 		if mir != null:
 			for si in mir.get_surface_count():
-				_tool(_mirror, mir.surface_get_material(si)).append_from(mir, si, t)
+				_ops.append([_mirror, mir.surface_get_material(si), mir, si, t])
 		for h in p.halos:
 			var hp: Vector3 = h[0]
 			_halos.append([t * hp, h[1], h[2]])

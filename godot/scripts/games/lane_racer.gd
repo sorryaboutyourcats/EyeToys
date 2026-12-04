@@ -126,8 +126,13 @@ var pickups := 0
 var has_ramp := true        # the level has the ramp / gate crossing at track.jump_s
 var leap := {}              # empty = left wink is the horn
 var leap_cool := 0.0
-var leaps_ok := 0           # leaps that cleared something (an obstacle or a fish): level 2 counts these, not crashes
-var leap_over := false      # this leap has passed over something
+## Level 2 counts successful leaps, not crashes. A leap is successful the moment the koi's tail has passed an
+## obstacle (or a fish that was right under it) having been high enough all the way across, without a crash on
+## it. At most one per leap. Landing on the thing, or leaping near it, never counts.
+var leaps_ok := 0
+var leap_counted := false   # this leap has already been counted
+var warm: Node3D            # shader / mesh warm-up (see _warm_up)
+var warm_t := 0.0
 var lwink_fired := false
 var obstacles: Array = []   # {s, depth, lanes, kind, hit, warned}
 var no_jump := false        # dev (--racer-nojump): the autopilot never leaps
@@ -139,6 +144,9 @@ var boost_cool := 0.0
 var boosts := 0
 var overlaps := 0           # (dev) traffic-on-traffic overlaps seen by the autopilot's check
 var overlap_seen := {}
+var frametimes := false     # dev (--racer-frametimes)
+var ft: Array = []
+var ft_notes: Array = []
 var no_gap := false         # dev (--racer-nogap): traffic does not keep its distance (to prove the overlap check)
 var turned := 0             # traffic that has turned off into a cross street
 var auto_hold := -1         # dev (--racer-hold=N): the autopilot keeps to lane N until the ramp's first warning sign
@@ -235,6 +243,7 @@ func start(p_ctx) -> void:
 	autopilot = "--racer-auto" in OS.get_cmdline_user_args()
 	no_jump = "--racer-nojump" in OS.get_cmdline_user_args()
 	no_gap = "--racer-nogap" in OS.get_cmdline_user_args()
+	frametimes = "--racer-frametimes" in OS.get_cmdline_user_args()
 	hold_revs = "--racer-revs" in OS.get_cmdline_user_args() or "--racer-revs-shift" in OS.get_cmdline_user_args()
 	revs_shift = "--racer-revs-shift" in OS.get_cmdline_user_args()
 	for a in OS.get_cmdline_user_args():
@@ -338,6 +347,7 @@ func start(p_ctx) -> void:
 	_build_dashboard()
 	if L.gears:
 		_build_smoke()
+	_warm_up()
 	match L.sound.get("engine", "engine"):
 		"water": engine = WaterSound.new()
 		"mower": engine = MowerSound.new()
@@ -770,7 +780,7 @@ func _leap() -> void:
 		ctx.sfx.play("tick")
 		return
 	airborne = true
-	leap_over = false
+	leap_counted = false
 	jumps += 1
 	leap_cool = leap.cooldown
 	speed = maxf(speed, leap.min_speed)
@@ -945,8 +955,86 @@ func _shift_up() -> void:
 
 # ---------------------------------------------------------------- loop
 
+## Draw one of everything that otherwise first appears in the middle of a race (traffic of every kind with
+## and without brake lights and blinkers, the pads, trails, smoke), small or far away, for the first third
+## of a second: the renderer then compiles those materials during the intro instead of mid-race. It also
+## fills the vehicle mesh cache. Nothing here uses the traffic RNG.
+func _warm_up() -> void:
+	warm = Node3D.new()
+	add_child(warm)
+	var mats: Array = [picker.material_override, trail.material_override, paint.material_override, car_p.get("cool")]
+	if smoke:
+		mats.append(smoke.material_override)
+	var k := 0
+	for m: Variant in mats:
+		if m == null:
+			continue
+		var q := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.01, 0.01)
+		q.mesh = qm
+		q.material_override = m
+		q.position = Vector3(rig_x - 0.2 + k * 0.05, RIG_Y + 1.3, -4.0)
+		warm.add_child(q)
+		k += 1
+	var kinds: Array = [L.kind_default]
+	for kd: Array in L.kinds:
+		kinds.append(kd[1])
+	for i in kinds.size():
+		for brake: bool in [false, true]:
+			var node: Node3D = veh.traffic(style, kinds[i], veh.COLORS[0], brake, veh.dress(kinds[i], veh.COLORS[0], veh.BUS_COLORS[0], veh.BUS_ROUTES[0], veh.TRUCK_LOGOS[0])[1])
+			if brake:
+				veh.mark_honkable(node, kinds[i], style)
+			for bl: Node3D in node.get_meta("blinkers"):
+				bl.visible = true
+			node.position = Vector3(LANES[i % 4], 0.0, CAR_Z - 120.0 - i * 14.0 - (7.0 if brake else 0.0))
+			warm.add_child(node)
+
+
+## Dev (--racer-frametimes): time every frame of the game's own work and report the spikes at the finish.
+## Builders add a note to RacerGeo.prof when they do something heavy, so a spike can be traced to its cause.
 func tick(delta: float) -> void:
+	if not frametimes:
+		_tick(delta)
+		return
+	RacerGeo.prof.clear()
+	var t0 := Time.get_ticks_usec()
+	var was := state
+	_tick(delta)
+	var us := Time.get_ticks_usec() - t0
+	if was == "race":
+		ft.append(us)
+		if not RacerGeo.prof.is_empty() or us > 3000:
+			ft_notes.append([us, dist, ", ".join(RacerGeo.prof)])
+	if was == "race" and state != "race":
+		var sorted := ft.duplicate()
+		sorted.sort()
+		var med: int = sorted[sorted.size() / 2]
+		var over := 0
+		for v: int in ft:
+			if v > med * 3:
+				over += 1
+		print("[racer] frame times (script, race only): %d frames, median %.2f ms, p90 %.2f, p99 %.2f, max %.2f; over 3x median: %d" % [ft.size(),
+			med / 1000.0, sorted[int(sorted.size() * 0.9)] / 1000.0, sorted[int(sorted.size() * 0.99)] / 1000.0, sorted[-1] / 1000.0, over])
+		ft_notes.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+		var br: Array = []
+		for nt: Array in ft_notes:
+			if str(nt[2]).contains("brake-light") and not str(nt[2]).contains("chunk") and not str(nt[2]).contains("new "):
+				br.append(nt[0])
+		br.sort()
+		if not br.is_empty():
+			print("[racer]   frames with only a brake-light rebuild: %d, median %.2f ms, max %.2f ms" % [br.size(), br[br.size() / 2] / 1000.0, br[-1] / 1000.0])
+		for i in mini(ft_notes.size(), 12):
+			print("[racer]   spike %.2f ms at %.0f m: %s" % [ft_notes[i][0] / 1000.0, ft_notes[i][1], ft_notes[i][2]])
+
+
+func _tick(delta: float) -> void:
 	state_t += delta
+	if warm != null:
+		warm_t += delta
+		if warm_t > 0.35:
+			warm.queue_free()
+			warm = null
 	_eyes()
 
 	match state:
@@ -1453,9 +1541,6 @@ func _train(delta: float) -> void:
 		if car_y <= 0.0:
 			car_y = 0.0
 			airborne = false
-			if not leap.is_empty() and leap_over:
-				leaps_ok += 1
-				print("[racer] leap cleared #%d (landed at %.0f m)" % [leaps_ok, dist])
 			land_t = 0.0
 			_snd("land")
 			if has_ramp:       # (a leap you can make any time earns no speed)
@@ -1502,8 +1587,10 @@ func _add_traffic(kind: String, lane: int, z: float, spd: float, rng: RandomNumb
 		"change_at": 1e9, "roll": rng.randf(), "target": -1, "blink": 0.0, "len": veh.LENGTH[kind],
 		"turn_s": -1.0, "turn_dir": 0.0, "turning": false, "id": traffic.size() + int(dist * 1000.0) * 100,
 		"stopping": false, "honked": false, "honkable": honkable, "yielded": false}
+	var c0 := Time.get_ticks_usec()
 	t.node = _car_node(t)
 	world.add_child(t.node)
+	RacerGeo.prof.append("new %s %.1f ms" % [kind, (Time.get_ticks_usec() - c0) / 1000.0])
 	traffic.append(t)
 	return t
 
@@ -1523,6 +1610,7 @@ func _set_brake_lights(t: Dictionary, on: bool) -> void:
 	t.brake = on
 	if live_traffic:
 		return             # living traffic shows it by itself (veh.tick)
+	RacerGeo.prof.append("brake-light rebuild")
 	var old: Node3D = t.node
 	var node := _car_node(t)
 	node.transform = old.transform
@@ -1645,6 +1733,14 @@ func _fish_leap(t: Dictionary, s: float, delta: float) -> void:
 			return
 
 
+func _leap_success(what: String) -> void:
+	if leap_counted:
+		return             # one success per leap
+	leap_counted = true
+	leaps_ok += 1
+	print("[racer] leap cleared #%d: over %s (we are at %.0f m, %.1f m up)" % [leaps_ok, what, dist, car_y])
+
+
 ## Level 2: warnings before the obstacles in our branch, the autopilot's leaps, and the crash if we swim into one.
 func _obstacles(_delta: float) -> void:
 	var lane := 0
@@ -1669,8 +1765,15 @@ func _obstacles(_delta: float) -> void:
 		# The koi is about 6 m long: nose 2.6 m ahead of its middle, tail 3 m behind.
 		if autopilot and not no_jump and not airborne and leap_cool <= 0.0 and d > 2.6 and d - 2.6 <= maxf(speed, leap.min_speed) * air * 0.38:
 			_leap()
-		if airborne and dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth) and car_y >= float(leap.clear):
-			leap_over = true
+		# Over it: "ok" only while the koi is in the air and high enough, from the nose reaching it to the tail leaving it.
+		var over: bool = dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth)
+		if over:
+			var high: bool = airborne and car_y >= float(leap.clear)
+			o["ok"] = high and o.get("ok", true)
+		elif o.has("ok") and not o.get("done", false) and dist - 3.0 >= float(o.s) + float(o.depth):
+			o["done"] = true
+			if o.ok and not o.hit:
+				_leap_success("the %s at %.0f m" % [o.kind, float(o.s)])
 		if not o.hit and dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth) and car_y < float(leap.clear):
 			o.hit = true
 			crashes += 1
@@ -1889,8 +1992,16 @@ func _update_traffic(delta: float) -> void:
 			var dz: float = t.z - CAR_Z
 			var reach: float = (t.len + 4.4) * 0.5
 			# A car mostly behind us never crashes into us: it stopped short (see _stop_short).
-			if airborne and not leap.is_empty() and car_y > 0.8 and t.y < 0.8 and absf(dz) < reach and absf(t.x - car_x) < 1.9:
-				leap_over = true      # leaping over a fish counts as a successful leap too
+			if not leap.is_empty() and state == "race":
+				# A leap over a fish: it must be right under the koi (where it would have been a crash), the koi
+				# high enough for as long as they overlap, and the fish behind us at the end.
+				if absf(dz) < reach and absf(t.x - car_x) < 1.9 and t.y < 0.8:
+					var high: bool = airborne and car_y >= 0.8
+					t["lo"] = high and t.get("lo", true)
+				elif t.has("lo"):
+					if t.lo and dz >= reach:
+						_leap_success("a %s" % t.kind)
+					t.erase("lo")
 			if state == "race" and invuln <= 0.0 and not airborne and car_y < 0.8 and t.y < 0.8 and absf(dz) < reach and dz < reach * 0.35 and absf(t.x - car_x) < 1.9:
 				_crash(t)
 			elif not t.passed and dz > reach:
@@ -2144,4 +2255,13 @@ func _submit(who: String) -> void:
 	var best := RacerBoard.best(level)
 	if not best.is_empty():
 		res["record"] = "Record:  %s  %s" % [best.name, RacerBoard.show(level, RacerBoard.value(level, best))]
+	# A card to go straight on to the next level (after the last one: back to level 1).
+	var nxt := level % RacerLevel.COUNT + 1
+	res["next"] = {"label": "Next level" if nxt > level else "Level 1", "call": _go_level.bind(nxt)}
 	ctx.finish_game(roundi(tot * 10.0), "", res)
+
+
+func _go_level(n: int) -> void:
+	UI.set_setting("laneracer", RacerLevel.SETTING, n)
+	print("[racer] level -> %d" % n)
+	ctx.start_game.call_deferred(ctx.current_game)

@@ -5,6 +5,7 @@ extends Node
 const RATE := 22050
 var _cache := {}
 var _players: Array[AudioStreamPlayer] = []
+var _warm: Array = []      # notes still to render (prewarm)
 
 
 func _ready() -> void:
@@ -15,7 +16,41 @@ func _ready() -> void:
 		_players.append(p)
 
 
+## Every sound there is. prewarm() renders them ahead of time (one note per frame), because rendering a
+## note takes 1-20 ms: done on first use in the middle of a game, that is a visible skipped frame.
+const ALL := ["pop", "tick", "blink", "bad", "start", "end", "honk", "boing", "stretch", "bell", "horn", "jump", "land", "temple", "gong", "bloop", "leap", "splash", "thud", "bikebell", "meow", "mrrp", "yowl", "chime", "quack", "sparkle", "purrzoom", "nip", "boom", "hop", "thump", "win"]
+
 func play(sound: String, n := 1.0) -> void:
+	for note in _notes_for(sound, n):
+		_play_note(note)
+
+
+## Queue every sound (and every pitch of "pop") for rendering in the background, a note per frame.
+func prewarm() -> void:
+	for s: String in ALL:
+		for n in (range(1, 13) if s == "pop" else [1]):
+			for note: Array in _notes_for(s, n):
+				if not _cache.has(str(note.slice(0, 5))):
+					_warm.append(note)
+
+
+func _process(_delta: float) -> void:
+	if _warm.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	while not _warm.is_empty() and Time.get_ticks_usec() - t0 < 2000:      # at most about one note (2 ms budget) a frame
+		var note: Array = _warm.pop_back()
+		var key := str(note.slice(0, 5))
+		if not _cache.has(key):
+			_cache[key] = _tone(note[0], note[1], note[2], note[3], note[4])
+
+
+## True once nothing is left to render (games can wait for this before the action starts).
+func warm() -> bool:
+	return _warm.is_empty()
+
+
+func _notes_for(sound: String, n := 1.0) -> Array:
 	# Each note: [from Hz, to Hz, seconds, wave, gain, delay]
 	var notes: Array = []
 	match sound:
@@ -53,14 +88,15 @@ func play(sound: String, n := 1.0) -> void:
 		"hop": notes = [[260.0, 880.0, 0.3, "tri", 0.3, 0.0]]
 		"thump": notes = [[150.0, 60.0, 0.22, "sine", 0.4, 0.0], [500.0, 200.0, 0.08, "tri", 0.12, 0.0]]
 		"win": notes = [[523.0, 523.0, 0.18, "tri", 0.4, 0.0], [659.0, 659.0, 0.18, "tri", 0.4, 0.1], [784.0, 784.0, 0.18, "tri", 0.4, 0.2], [1047.0, 1047.0, 0.25, "tri", 0.4, 0.3]]
-	for note in notes:
-		_play_note(note)
+	return notes
 
 
 func _play_note(note: Array) -> void:
 	var key := str(note.slice(0, 5))
 	if not _cache.has(key):
+		var c0 := Time.get_ticks_usec()
 		_cache[key] = _tone(note[0], note[1], note[2], note[3], note[4])
+		RacerGeo.prof.append("sound built %.1f ms" % ((Time.get_ticks_usec() - c0) / 1000.0))
 	if note[5] > 0.0:
 		await get_tree().create_timer(note[5]).timeout
 	for p in _players:
