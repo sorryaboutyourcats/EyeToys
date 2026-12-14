@@ -1,6 +1,9 @@
 node_modules
 dist
 logs
+audio/
+leaderboard/.wrangler/
+itch_assets/*.mp4
 
 # Godot
 godot/.godot/

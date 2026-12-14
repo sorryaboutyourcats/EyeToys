@@ -5,12 +5,12 @@ extends RefCounted
 
 const KINDS := ["sedan", "hatch", "taxi", "van", "truck", "bus"]
 const LENGTH := {"sedan": 4.5, "hatch": 3.9, "taxi": 4.5, "van": 5.0, "truck": 7.4, "bus": 11.0, "player": 4.5}
-const COLORS := [Color(0.85, 0.85, 0.88), Color(0.12, 0.12, 0.15), Color(0.75, 0.12, 0.12), Color(0.12, 0.35, 0.8),
+const COLORS := [Color(0.85, 0.85, 0.88), Color(0.48, 0.52, 0.62), Color(0.75, 0.12, 0.12), Color(0.12, 0.35, 0.8),
 	Color(0.2, 0.6, 0.55), Color(0.3, 0.55, 0.3), Color(0.6, 0.6, 0.65), Color(0.85, 0.45, 0.1)]
 const TAXI := Color(1.0, 0.78, 0.1)
 const BUS_COLORS := [Color(0.2, 0.45, 0.9), Color(0.85, 0.2, 0.25), Color(0.2, 0.6, 0.4)]
-const TRUCK_LOGOS := ["PARCELO", "FRESHLY", "MOTH CAFE", "ZAP! COLA"]
-const BUS_ROUTES := ["42 HARBOR", "7 UPTOWN", "19 NEON DIST"]
+const TRUCK_LOGOS := ["MOWMEOW\n.NET", "COMFY\nCRAWLER", "WORLD 95", "BOPDOT"]
+const BUS_ROUTES := ["95 WORLD 95", "42 MOW MEOW", "7 MIXER AVE"]
 
 
 static func _wheels(b: RacerGeo.Batch, half_track: float, zs: Array, radius: float, width := 0.26) -> void:
@@ -24,14 +24,15 @@ static func _wheels(b: RacerGeo.Batch, half_track: float, zs: Array, radius: flo
 
 
 static func _tail_lights(b: RacerGeo.Batch, xs: float, y: float, z: float, size: Vector3, brake: bool) -> void:
-	var m := b.style.emit(Color(1.0, 0.08, 0.1) if brake else Color(0.75, 0.04, 0.06), 2.0 if brake else 1.0)
+	var m := b.style.emit(Color(1.0, 0.12, 0.12) if brake else Color(1.0, 0.14, 0.16), 2.8 if brake else 1.75)
+	var sz := Vector3(size.x * 1.15, size.y * 1.2, size.z)
 	for sx: float in [-1.0, 1.0]:
-		b.box(size, Vector3(sx * xs, y, z), m)
-		b.halo(Vector3(sx * xs, y, z + 0.1), Color(1.0, 0.1, 0.1), 2.6 if brake else 1.3, 0.9 if brake else 0.5)
+		b.box(sz, Vector3(sx * xs, y, z), m)
+		b.halo(Vector3(sx * xs, y, z + 0.1), Color(1.0, 0.12, 0.12), 3.2 if brake else 2.0, 1.0 if brake else 0.85)
 
 
 static func _plate(b: RacerGeo.Batch, y: float, z: float, text := "") -> void:
-	b.box(Vector3(0.5, 0.15, 0.03), Vector3(0, y, z), b.style.emit(Color(0.85, 0.85, 0.75), 0.5))
+	b.box(Vector3(0.5, 0.15, 0.03), Vector3(0, y, z), b.style.emit(Color(0.85, 0.85, 0.75), 0.85))
 	if text != "":
 		b.label(text, Vector3(0, y, z + 0.02), 0.1, Color(0.05, 0.05, 0.1))
 
@@ -253,8 +254,14 @@ static func _vehicle(b: RacerGeo.Batch, kind: String, col: Color, brake: bool, t
 				b.box(Vector3(0.08, 2.7, 0.04), Vector3(sx * 1.16, 2.15, 3.61), dark)
 				b.box(Vector3(0.5, 0.46, 0.03), Vector3(sx * 0.85, 0.4, 3.3), dark)
 				b.box(Vector3(0.12, 0.08, 0.04), Vector3(sx * 1.1, 3.44, 3.62), style.emit(Color(1.0, 0.2, 0.1), 1.2))
-			b.label(text if text != "" else "PARCELO", Vector3(0, 2.75, 3.63), 0.42, col.darkened(0.2))
-			b.label("express", Vector3(0, 2.4, 3.63), 0.2, Color(0.2, 0.2, 0.25))
+			var logo := text if text != "" else "MOWMEOW\n.NET"
+			var max_len := 1
+			for line in logo.split("\n"):
+				max_len = maxi(max_len, line.length())
+			var logo_h := minf(0.32, 2.0 / (float(max_len) * 0.85))
+			var logo_y := 2.82 if "\n" in logo else 2.75
+			b.label(logo, Vector3(0, logo_y, 3.63), logo_h, col.darkened(0.2), 0.0, false, -0.15)
+			b.label("sorryaboutyourcats", Vector3(0, 2.28, 3.63), 0.145, Color(0.2, 0.2, 0.25))
 			b.box(Vector3(2.3, 0.14, 0.1), Vector3(0, 0.55, 3.64), style.lit(Color(0.5, 0.5, 0.55)))
 			b.box(Vector3(0.3, 0.08, 0.04), Vector3(0, 3.44, 3.62), style.emit(Color(1.0, 0.2, 0.1), 1.2))
 			_wheels(b, 0.95, [-2.8, 2.0, 2.9], 0.46, 0.34)
@@ -273,9 +280,9 @@ static func _vehicle(b: RacerGeo.Batch, kind: String, col: Color, brake: bool, t
 				b.sphere(0.16, Vector3(px, 1.85, 5.2), dark)
 				b.box(Vector3(0.4, 0.3, 0.1), Vector3(px, 1.6, 5.2), dark)
 			b.box(Vector3(1.7, 0.36, 0.04), Vector3(0, 2.76, 5.51), dark)
-			b.label(text if text != "" else "42 HARBOR", Vector3(0, 2.76, 5.535), 0.26, Color(1.0, 0.6, 0.1))
+			b.label(text if text != "" else "95 WORLD 95", Vector3(0, 2.76, 5.535), 0.18, Color(1.0, 0.6, 0.1))
 			b.box(Vector3(1.7, 0.6, 0.04), Vector3(0, 1.08, 5.51), style.emit(Color(1.0, 0.3, 0.6), 0.7))     # ad panel
-			b.label("GLOW GUM", Vector3(0, 1.08, 5.535), 0.3, Color(1, 1, 1))
+			b.label("BOPDOT", Vector3(0, 1.08, 5.535), 0.3, Color(1, 1, 1))
 			b.box(Vector3(2.5, 0.18, 0.1), Vector3(0, 0.4, 5.5), dark)
 			_wheels(b, 1.1, [-3.6, 3.4], 0.48, 0.34)
 			_tail_lights(b, 1.08, 1.05, 5.52, Vector3(0.16, 0.5, 0.05), brake)

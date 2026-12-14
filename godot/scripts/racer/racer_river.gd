@@ -66,7 +66,7 @@ static func _ridge_mesh(seed_v: int) -> ArrayMesh:
 		var xb := float(i + 1) / n - 0.5
 		RacerGeo.quad(st, Vector3(xa, 0, 0), Vector3(xb, 0, 0), Vector3(xb, tops[i + 1], 0), Vector3(xa, tops[i], 0), Vector3.BACK,
 			Vector2(xa, 0), Vector2(xb, 0), Vector2(xb, tops[i + 1]), Vector2(xa, tops[i]))
-	var m := st.commit()
+	var m := RacerGeo.commit_mesh(st)
 	RacerGeo._cache[key] = m
 	return m
 

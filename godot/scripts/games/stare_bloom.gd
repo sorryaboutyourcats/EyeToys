@@ -12,6 +12,7 @@ const BLURB := "Passthrough. Stare at any spot\nand watch it bloom.\nNew spot, n
 const PASSTHROUGH := true
 const ENDLESS := true
 const HIDE_CURSOR := true
+const SEIZURE_WARNING := "PHOTOSENSITIVITY / SEIZURE WARNING\n\nStare Bloom contains bright, colorful, swirling\npsychedelic patterns that may trigger seizures\nin people with photosensitive epilepsy.\n\nPress both analog sticks in (or look at Exit on the floor)\nto stop at any time. Continue?"
 
 const MAX_BLOOMS := 8
 const FIXATION_DEG := 3.5       # gaze within this of the fixation centre counts as staring
@@ -85,10 +86,11 @@ func start(p_ctx) -> void:
 	var exit := GazePanel.new(Vector2(0.16, 0.085), "Exit", 22)
 	exit.ring.scale = Vector3.ONE * 0.45
 	exit.ring.position = Vector3(0.055, 0.02, 0.006)
-	ctx.add_card(self, exit, 1.0, ctx.show_menu)
-	var down := atan2(gaze.head_origin.y - 0.03, 1.5)      # so it lands on the floor 1.5 m ahead
-	exit.global_position = UI.place(gaze.head_origin, UI.yaw_of(gaze.head_dir), 0.0, -rad_to_deg(down), 1.5 / cos(down))
-	exit.look_at(gaze.head_origin, Vector3.UP, true)
+	ctx.add_card(self, exit, 1.5, ctx.show_menu)
+	var exit_eye := Vector3(0.0, gaze.head_origin.y, 0.0)
+	var down := atan2(exit_eye.y - 0.03, 1.5)      # so it lands on the floor 1.5 m ahead
+	exit.global_position = UI.place(exit_eye, 0.0, 0.0, -rad_to_deg(down), 1.5 / cos(down))
+	exit.look_at(exit_eye, Vector3.UP, true)
 
 
 func tick(delta: float) -> void:

@@ -13,9 +13,9 @@ const CH := 120.0
 const AHEAD := 560.0
 const BEHIND := 90.0
 const NEON := [Color(1.0, 0.15, 0.6), Color(0.1, 0.9, 1.0), Color(1.0, 0.85, 0.1), Color(0.3, 1.0, 0.4), Color(1.0, 0.45, 0.1), Color(0.65, 0.3, 1.0), Color(1.0, 0.15, 0.15)]
-const SHOPS := ["NOODLE HAUS", "KITE RECORDS", "24H MART", "PIXEL PAWN", "LUNA DINER", "VOLT GARAGE", "TOKI ARCADE", "MOTH CAFE", "ZEPHYR TIRES", "ORBIT LAUNDRY", "BYTE BURGER", "RAMEN 88", "GECKO GYM", "PAPAYA BAR", "COMET COMICS", "SODA & VINYL"]
-const BLADES := ["HOTEL", "BAR", "ARCADE", "SUSHI", "KARAOKE", "PAWN", "DINER", "CLUB 9", "TATTOO", "OPEN"]
-const BILLBOARDS := [["ZAP! COLA", "taste the lightning"], ["HYPERION TIRES", "grip the night"], ["DRIFT FM 99.9", "all night radio"], ["GLOW GUM", "chew bright"], ["MOONBEAM MOTEL", "vacancy"], ["KOI AIRLINES", "fly tonight"]]
+const SHOPS := ["MOW MEOW", "MOWMEOW.NET", "COMFY CRAWLER", "WORLD 95", "BOPDOT STUDIO", "R.I.P. MIXER", "SORRYABOUTYOURCATS", "MIXER ARCADE", "WORLD 95 BAR", "CRAWLER CAFE", "MOW & CO", "BOPDOT RECORDS", "CATNIP CLUB", "ASCII DINER", "MIXER LOUNGE", "COMFY BOOKS"]
+const BLADES := ["MOWMEOW", "MIXER", "WORLD95", "BOPDOT", "COMFY", "CATS", "ASCII", "CRAWL", "BEATS", "OPEN"]
+const BILLBOARDS := [["MOWMEOW.NET", "mow the meadow"], ["R.I.P. MIXER", "streamed till 2020"], ["COMFY CRAWLER", "cozy dungeon delve"], ["WORLD 95", "pure ascii mmorpg"], ["BOPDOT", "feel every beat"], ["SORRYABOUTYOURCATS", "vr eye toys"]]
 const FLUSH := 70                # parts copied into a chunk's mesh per frame while racing
 const CROSS_HW := 7.0            # half the gap a cross street leaves between the buildings
 const CROSS_LEN := 62.0          # how far a side street runs before a block closes the view
@@ -78,9 +78,9 @@ func _plan() -> void:
 
 	_features = [
 		[40.0, "start", null],
-		[440.0, "gantry", [["HARBOR TUNNEL", "keep left"], ["DOWNTOWN", "2 km"], ["NEON DISTRICT", "exit 7"]]],
-		[1800.0, "gantry", [["STADIUM", "next exit"], ["OLD TOWN", "1 km"], ["AIRPORT", "exit 12"]]],
-		[race_len - 500.0, "gantry", [["RIVERSIDE", "keep left"], ["FINISH", "500 m"], ["NIGHT MARKET", "exit 15"]]],
+		[440.0, "gantry", [["MOWMEOW.NET", "keep left"], ["WORLD 95", "2 km"], ["COMFY CRAWLER", "exit 7"]]],
+		[1800.0, "gantry", [["BOPDOT", "next exit"], ["MIXER MEMORIAL", "1 km"], ["WORLD 95", "exit 12"]]],
+		[race_len - 500.0, "gantry", [["SORRYABOUTYOURCATS", "keep left"], ["FINISH", "500 m"], ["MOWMEOW.NET", "exit 15"]]],
 		[track.fork[0] - 170.0, "fork_sign", "ROAD SPLITS  150 m"], [track.fork[0] - 50.0, "fork_sign", "ROAD SPLITS"],
 		[track.fork[0] + 26.0, "fork_nose", null],
 		[track.jump_s - 400.0, "train_sign", "400 m"], [track.jump_s - 200.0, "train_sign", "200 m"], [track.jump_s - 70.0, "train_sign", "NOW"],
@@ -149,11 +149,11 @@ func update(dist: float, max_new := 1) -> void:
 			n.queue_free()
 			chunks.erase(i)
 	if max_new > 1:      # (start, style switch) build everything that is missing right now
-		_run_job(99)
+		_run_job(999)
 		for i in range(first, last + 1):
 			if not chunks.has(i):
 				_start_chunk(i)
-				_run_job(99)
+				_run_job(999)
 		return
 	# While racing: a chunk is built in small steps, one step a frame, far ahead in the fog. A whole chunk in
 	# one frame took 15-35 ms (several dropped frames in the headset every 120 m).
@@ -179,6 +179,13 @@ func _flush_step(b: RacerGeo.Batch) -> void:
 		_job.push_front(_flush_step.bind(b))
 
 
+func _build_step(b: RacerGeo.Batch, root: Node3D, st: Dictionary) -> void:
+	if st.is_empty():
+		st.merge(b.begin_build(root))
+	if b.build_step(st, 10, 6):
+		_job.push_front(_build_step.bind(b, root, st))
+
+
 func _run_job(steps: int) -> void:
 	while steps > 0 and not _job.is_empty():
 		var c0 := Time.get_ticks_usec()
@@ -194,7 +201,7 @@ func _chunk_steps(i: int, root: Node3D) -> Array:
 	var s0 := i * CH
 	var s1 := s0 + CH
 	var b := RacerGeo.Batch.new(style)
-	var steps: Array = [func() -> void: _ground(root, s0, s1)]
+	var steps: Array = _ground_steps(root, s0, s1)
 	for side in 2:
 		# Buildings: a few per step.
 		var mine: Array = []
@@ -218,7 +225,7 @@ func _chunk_steps(i: int, root: Node3D) -> Array:
 				_feature(b, root, fs, f[1], f[2]))
 	# Copy the parts into the merged mesh, FLUSH at a time (this step repeats itself until all are in).
 	steps.append(_flush_step.bind(b))
-	steps.append(func() -> void: b.build(root))
+	steps.append(_build_step.bind(b, root, {}))
 	return steps
 
 
@@ -265,52 +272,74 @@ func _strip(st: SurfaceTool, ss: PackedFloat32Array, rows: Array, bake_lamps := 
 				st.add_vertex(v[0])
 
 
-func _ground(root: Node3D, s0: float, s1: float) -> void:
-	var T := RacerTrack
+func _ground_steps(root: Node3D, s0: float, s1: float) -> Array:
+	var gd := _ground_prep(s0, s1)
+	return [
+		func() -> void: _ground_side(gd, -1.0),
+		func() -> void:
+			_ground_side(gd, 1.0)
+			_ground_commit(root, gd),
+	]
+
+
+func _ground_prep(s0: float, s1: float) -> Dictionary:
 	var ss := PackedFloat32Array()
 	var s := s0
 	while s <= s1 + 0.01:
 		ss.append(s)
 		s += 4.0
-	var tools := {}
+	return {"ss": ss, "tools": {}, "ps1": style.id == "ps1", "has_median": false}
+
+
+func _ground_side(gd: Dictionary, side: float) -> void:
+	var ss: PackedFloat32Array = gd.ss
+	var tools: Dictionary = gd.tools
+	var ps1: bool = gd.ps1
 	var mk := func(mat: Material) -> SurfaceTool:
 		if not tools.has(mat):
 			var t := SurfaceTool.new()
 			t.begin(Mesh.PRIMITIVE_TRIANGLES)
 			tools[mat] = t
 		return tools[mat]
-	var ps1 := style.id == "ps1"
-	var has_median := false
-	for side: float in [-1.0, 1.0]:
-		var road: Array = []
-		var walk: Array = []
-		var curb: Array = []
-		var ground: Array = []
-		for sv in ss:
-			var m := track.split(sv)
-			var k := minf(m, 0.6)      # each branch keeps a 0.6 m shoulder past the centre line
-			has_median = has_median or m > 0.9
-			var fx := track.fork_x      # the fork opens along this line (0 = the middle)
-			var row: Array = [[fx - side * k + side * m, 0.0, fx - side * k]]
-			for q: float in [0.25, 0.5, 0.75, 1.0]:
-				var x := fx + (side * 10.0 - fx) * q
-				row.append([x + side * m, 0.0, x])
-			road.append(row)
-			walk.append([[side * (10.0 + m), 0.16, 0.0], [side * (12.3 + m), 0.16, 2.3], [side * (14.6 + m), 0.16, 4.6]])
-			curb.append([[side * (9.82 + m), 0.165, 0.0], [side * (10.05 + m), 0.165, 0.25]])
-			ground.append([[side * (10.0 + m), 0.0, 0.0], [side * (260.0 + m), 0.0, 250.0]])
-		_strip(mk.call(style.road()), ss, road, ps1)
-		_strip(mk.call(style.walk()), ss, walk, ps1)
-		_strip(mk.call(style.curb()), ss, curb)
-		_strip(mk.call(style.ground()), ss, ground)
-	if has_median:
+	var road: Array = []
+	var walk: Array = []
+	var curb: Array = []
+	var ground: Array = []
+	for sv in ss:
+		var m := track.split(sv)
+		var k := minf(m, 0.6)      # each branch keeps a 0.6 m shoulder past the centre line
+		gd.has_median = gd.has_median or m > 0.9
+		var fx := track.fork_x      # the fork opens along this line (0 = the middle)
+		var row: Array = [[fx - side * k + side * m, 0.0, fx - side * k]]
+		for q: float in [0.25, 0.5, 0.75, 1.0]:
+			var x := fx + (side * 10.0 - fx) * q
+			row.append([x + side * m, 0.0, x])
+		road.append(row)
+		walk.append([[side * (10.0 + m), 0.16, 0.0], [side * (12.3 + m), 0.16, 2.3], [side * (14.6 + m), 0.16, 4.6]])
+		curb.append([[side * (9.82 + m), 0.165, 0.0], [side * (10.05 + m), 0.165, 0.25]])
+		ground.append([[side * (10.0 + m), 0.0, 0.0], [side * (260.0 + m), 0.0, 250.0]])
+	_strip(mk.call(style.road()), ss, road, ps1)
+	_strip(mk.call(style.walk()), ss, walk, ps1)
+	_strip(mk.call(style.curb()), ss, curb)
+	_strip(mk.call(style.ground()), ss, ground)
+
+
+func _ground_commit(root: Node3D, gd: Dictionary) -> void:
+	var ss: PackedFloat32Array = gd.ss
+	var tools: Dictionary = gd.tools
+	if gd.has_median:
+		var walk_mat := style.walk()
+		if not tools.has(walk_mat):
+			var t := SurfaceTool.new()
+			t.begin(Mesh.PRIMITIVE_TRIANGLES)
+			tools[walk_mat] = t
 		var isl: Array = []
 		for sv in ss:
 			var m := track.split(sv)
 			var w := maxf(0.0, m - 0.6) if m > 0.9 else 0.0
 			var fx := track.fork_x
 			isl.append([[fx - w, 0.16, fx - w], [fx, 0.16, fx], [fx + w, 0.16, fx + w]])
-		_strip(mk.call(style.walk()), ss, isl, false)
+		_strip(tools[walk_mat], ss, isl, false)
 	var mesh := ArrayMesh.new()
 	for mat in tools:
 		var t: SurfaceTool = tools[mat]
@@ -319,6 +348,13 @@ func _ground(root: Node3D, s0: float, s1: float) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	root.add_child(mi)
+
+
+func _ground(root: Node3D, s0: float, s1: float) -> void:
+	var gd := _ground_prep(s0, s1)
+	_ground_side(gd, -1.0)
+	_ground_side(gd, 1.0)
+	_ground_commit(root, gd)
 
 
 # ---------------------------------------------------------------- buildings
@@ -384,9 +420,23 @@ func _storefront(b: RacerGeo.Batch, rng: RandomNumberGenerator, sx: float, fx: f
 	b.box(Vector3(0.22, 1.1, sw), Vector3(fx - sx * 0.28, 4.75, 0), style.lit(Color(0.05, 0.05, 0.09)))
 	for yy: float in [4.2, 5.3]:
 		b.box(Vector3(0.08, 0.07, sw), Vector3(fx - sx * 0.42, yy, 0), style.emit(c, 1.3))
-	b.label(shop, Vector3(fx - sx * 0.41, 4.75, 0), 0.62, c, -sx * PI / 2.0)
+	b.label(shop, Vector3(fx - sx * 0.41, 4.75, 0), _fit_label_h(shop, sw * 0.88, 0.62), c, -sx * PI / 2.0)
 	b.halo(Vector3(fx - sx * 1.2, 4.75, 0), c, 9.0, 0.28)
 	b.halo(Vector3(fx - sx * 1.0, 1.8, 0), warm, 8.0, 0.22)
+
+
+## Fit single-line bold label height cleanly inside `max_w` (accounts for wide letters like M/W).
+static func _fit_label_h(text: String, max_w: float, max_h: float) -> float:
+	var units := 0.0
+	for i in text.length():
+		var ch := text[i]
+		if ch in "MWmw":
+			units += 0.96
+		elif ch in "Iil1.,!|' ":
+			units += 0.36
+		else:
+			units += 0.72
+	return minf(max_h, max_w / maxf(units, 1.0))
 
 
 func _blade_sign(b: RacerGeo.Batch, rng: RandomNumberGenerator, sx: float, fx: float, z: float, y: float, bi: int) -> void:
@@ -419,8 +469,8 @@ func _billboard(b: RacerGeo.Batch, rng: RandomNumberGenerator, sx: float, base: 
 	b.box(Vector3(10.0, 1.3, 0.12), Vector3(0, 2.95, 0.11), style.emit(Color(0.06, 0.04, 0.12)))
 	var t0: String = t[0]
 	var t1: String = t[1]
-	b.label(t0, Vector3(0, 5.3, 0.18), 1.5 if t0.length() < 12 else 1.05, Color(1, 1, 1), 0.0, true)
-	b.label(t1, Vector3(0, 2.95, 0.19), 0.7, c.lightened(0.4))
+	b.label(t0, Vector3(0, 5.3, 0.18), _fit_label_h(t0, 8.8, 1.5), Color(1, 1, 1), 0.0, true)
+	b.label(t1, Vector3(0, 2.95, 0.19), _fit_label_h(t1, 8.8, 0.7), c.lightened(0.4))
 	b.halo(Vector3(0, 4.6, 0.6), c, 16.0, 0.4)
 	b.xf = keep
 
@@ -535,7 +585,7 @@ func _furniture(b: RacerGeo.Batch, ci: int, s0: float, s1: float) -> void:
 		b.box(Vector3(0.1, 2.6, 0.1), Vector3(sx * 0.8, 1.3, 2.0), pole)
 		b.box(Vector3(0.1, 2.6, 0.1), Vector3(sx * 0.8, 1.3, -2.0), pole)
 		b.box(Vector3(1.5, 2.0, 0.12), Vector3(0.0, 1.4, 2.05), style.emit(Color(0.3, 0.95, 1.0), 1.0))
-		b.label("ZAP!\nCOLA", Vector3(0.0, 1.4, 2.13), 0.5, Color(0.05, 0.05, 0.2))
+		b.label("MOW\nMEOW", Vector3(0.0, 1.4, 2.13), 0.5, Color(0.05, 0.05, 0.2))
 		b.halo(Vector3(0, 1.4, 2.4), Color(0.3, 0.95, 1.0), 5.0, 0.4)
 		b.box(Vector3(0.5, 0.08, 3.0), Vector3(sx * 0.4, 0.5, 0), pole)
 
@@ -642,10 +692,9 @@ func _gantry_frame(b: RacerGeo.Batch, half := 9.9) -> void:
 func _sign_panel(b: RacerGeo.Batch, x: float, w: float, line1: String, line2: String, bg := Color(0.05, 0.42, 0.25), c2 := Color(1.0, 0.9, 0.3)) -> void:
 	b.box(Vector3(w + 0.2, 2.5, 0.12), Vector3(x, 7.45, 0.2), style.emit(Color(0.9, 0.9, 0.9), 0.5))
 	b.box(Vector3(w, 2.3, 0.14), Vector3(x, 7.45, 0.2), style.emit(bg, 0.55))
-	var fit := minf(0.6, w * 0.92 / maxf(1.0, line1.length() * 0.62))
-	b.label(line1, Vector3(x, 7.85 if line2 != "" else 7.45, 0.3), fit, Color(1, 1, 1))
+	b.label(line1, Vector3(x, 7.85 if line2 != "" else 7.45, 0.3), _fit_label_h(line1, w * 0.88, 0.6), Color(1, 1, 1))
 	if line2 != "":
-		b.label(line2, Vector3(x, 6.95, 0.3), minf(0.5, w * 0.92 / maxf(1.0, line2.length() * 0.62)), c2)
+		b.label(line2, Vector3(x, 6.95, 0.3), _fit_label_h(line2, w * 0.88, 0.5), c2)
 	b.box(Vector3(0.5, 0.14, 0.3), Vector3(x, 8.9, 0.5), style.emit(Color(1.0, 0.95, 0.8), 1.5))
 
 
@@ -704,9 +753,7 @@ func _train_sign(b: RacerGeo.Batch, root: Node3D, dist_text: String) -> void:
 	b.box(Vector3(11.2, 2.5, 0.12), Vector3(-2.6, 7.45, 0.2), style.emit(Color(0.9, 0.9, 0.9), 0.5))
 	b.box(Vector3(11.0, 2.3, 0.14), Vector3(-2.6, 7.45, 0.2), style.emit(Color(0.75, 0.1, 0.08), 0.7))
 	b.label("TRAIN CROSSING  %s" % dist_text, Vector3(-2.6, 7.95, 0.3), 0.66, Color(1, 1, 1))
-	b.label("RAMP", Vector3(-5.6, 6.95, 0.3), 0.7, Color(1.0, 0.9, 0.3))
-	_arrow(b, Vector3(-3.3, 6.95, 0.3), 1.1, 1.0, style.emit(Color(1.0, 0.9, 0.3), 1.5))
-	b.label("RIGHT LANE", Vector3(-0.1, 6.95, 0.3), 0.7, Color(1.0, 0.9, 0.3))
+	b.label("TAKE THE RAMP", Vector3(-2.6, 6.95, 0.3), 0.7, Color(1.0, 0.9, 0.3))
 	var red := style.emit(Color(1.0, 0.1, 0.1), 2.0)
 	var green := style.emit(Color(0.15, 1.0, 0.4), 2.2)
 	for lane in 4:
@@ -721,8 +768,7 @@ func _train_sign(b: RacerGeo.Batch, root: Node3D, dist_text: String) -> void:
 			b.halo(Vector3(x, 5.5, 0.5), Color(0.1, 1.0, 0.4), 4.0, 0.8)
 	# Big green panel over the ramp lane.
 	b.box(Vector3(3.6, 2.3, 0.14), Vector3(7.0, 7.45, 0.2), style.emit(Color(0.05, 0.5, 0.25), 0.8))
-	b.label("JUMP", Vector3(7.0, 7.85, 0.3), 0.7, Color(1, 1, 1))
-	b.label("LANE 4", Vector3(7.0, 6.95, 0.3), 0.5, Color(1.0, 0.9, 0.3))
+	b.label("JUMP", Vector3(7.0, 7.45, 0.3), 0.85, Color(1, 1, 1))
 	_flasher_pair(root, b.xf, Vector3(-9.2, 9.3, 0.2), Vector3(-7.6, 9.3, 0.2), Color(1.0, 0.6, 0.05))
 	_flasher_pair(root, b.xf, Vector3(7.6, 9.3, 0.2), Vector3(9.2, 9.3, 0.2), Color(1.0, 0.6, 0.05))
 
@@ -834,7 +880,7 @@ func _bridge(b: RacerGeo.Batch) -> void:
 		b.box(Vector3(1.6, 10.5, 3.0), Vector3(px, 5.25, 0), conc)
 	b.box(Vector3(90.0, 0.12, 0.12), Vector3(0, 10.4, 4.55), style.emit(Color(0.1, 0.9, 1.0), 1.5))
 	b.box(Vector3(90.0, 0.9, 0.2), Vector3(0, 12.6, 4.4), steel)
-	b.label("NEON DISTRICT", Vector3(0, 11.45, 4.56), 1.3, Color(1.0, 0.3, 0.7))
+	b.label("LYCHI DISTRICT", Vector3(0, 11.45, 4.56), 1.3, Color(1.0, 0.3, 0.7))
 	var hull := style.lit(Color(0.7, 0.72, 0.8))
 	for i in 4:
 		var tx := -26.0 + i * 16.6

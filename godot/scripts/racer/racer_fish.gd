@@ -83,7 +83,7 @@ static func _fish_mesh(key: String, length: float, width: float, height: float, 
 	var d0 := -hl + 0.32 * length
 	var d1 := -hl + 0.64 * length
 	fin.call([Vector3(0, height * 0.97, d0), Vector3(0, height * 1.28, d0 + (d1 - d0) * 0.3), Vector3(0, height * 1.18, d1), Vector3(0, height * 0.86, d1 + length * 0.04)], Vector3.RIGHT)
-	var m := st.commit()
+	var m := RacerGeo.commit_mesh(st)
 	RacerGeo._cache[key] = m
 	return m
 

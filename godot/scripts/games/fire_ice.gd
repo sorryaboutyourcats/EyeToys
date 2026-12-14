@@ -54,8 +54,8 @@ var white: StandardMaterial3D
 func start(p_ctx) -> void:
 	ctx = p_ctx
 	gaze = ctx.gaze
-	center = gaze.head_origin
-	base_yaw = UI.yaw_of(gaze.head_dir)
+	center = Vector3(0.0, gaze.head_origin.y, 0.0)
+	base_yaw = 0.0
 
 	glow_tex = GradientTexture2D.new()
 	var grad := Gradient.new()

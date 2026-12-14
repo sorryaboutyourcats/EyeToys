@@ -122,6 +122,10 @@ func clear() -> void:
 
 # ---------------------------------------------------------------- ground
 
+func _ground_steps(root: Node3D, s0: float, s1: float) -> Array:
+	return [func() -> void: _ground(root, s0, s1)]
+
+
 func _ground(root: Node3D, s0: float, s1: float) -> void:
 	var st_g := SurfaceTool.new()
 	st_g.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -208,7 +212,7 @@ static func _clump_mesh() -> ArrayMesh:
 			st.set_normal(Vector3.UP)
 			st.set_uv(Vector2(tall, 1.0))
 			st.add_vertex(v + up)
-	var m := st.commit()
+	var m := RacerGeo.commit_mesh(st)
 	RacerGeo._cache[key] = m
 	return m
 
@@ -538,7 +542,7 @@ static func _rev(key: String, prof: Array, segs: int) -> ArrayMesh:
 		var a0 := TAU * s / segs
 		var a1 := TAU * (s + 1) / segs
 		RacerGeo.quad(st, Vector3(0, y0, 0), Vector3(cos(a0) * r0, y0, sin(a0) * r0), Vector3(cos(a1) * r0, y0, sin(a1) * r0), Vector3(cos(a1) * r0, y0, sin(a1) * r0), Vector3.DOWN)
-	var m := st.commit()
+	var m := RacerGeo.commit_mesh(st)
 	RacerGeo._cache[key] = m
 	return m
 

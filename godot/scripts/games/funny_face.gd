@@ -8,7 +8,7 @@ extends Node3D
 ## and grab, hold Space = close your eyes.
 
 const ID := "funnyface"
-const TITLE := "Funny Face"
+const TITLE := "face"
 const BLURB := "Gus copies your head and eyes.\nGrab and stretch his face\nwith the triggers!"
 const ENDLESS := true
 const HIDE_CURSOR := true
@@ -67,9 +67,9 @@ var brow_lift := 0.0
 func start(p_ctx) -> void:
 	ctx = p_ctx
 	gaze = ctx.gaze
-	center = gaze.head_origin
+	center = Vector3(0.0, gaze.head_origin.y, 0.0)
 	start_head = gaze.head_origin
-	base_yaw = UI.yaw_of(gaze.head_dir)
+	base_yaw = 0.0
 	osc = ctx.osc
 
 	root = Node3D.new()
@@ -95,7 +95,7 @@ func start(p_ctx) -> void:
 	prev_head_dir = gaze.head_dir
 	# Exit: a small card off to the side (look at it to go back to the menu), out of the face's way.
 	var exit := GazePanel.new(Vector2(0.3, 0.16), "Exit", 40)
-	ctx.add_card(self, exit, 1.0, ctx.show_menu)
+	ctx.add_card(self, exit, 1.5, ctx.show_menu)
 	exit.global_position = UI.place(center, base_yaw, 23.0, -8.0, 1.6)
 	exit.look_at(center, Vector3.UP, true)
 

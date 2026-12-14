@@ -115,28 +115,28 @@ func apply_environment(env: Environment) -> void:
 		"rain":
 			var sky := Sky.new()
 			var sm := ProceduralSkyMaterial.new()
-			sm.sky_top_color = Color(0.01, 0.01, 0.03)
-			sm.sky_horizon_color = Color(0.30, 0.08, 0.30)
-			sm.sky_curve = 0.08
-			sm.ground_bottom_color = Color(0.0, 0.0, 0.01)
-			sm.ground_horizon_color = Color(0.10, 0.04, 0.14)
+			sm.sky_top_color = Color(0.025, 0.025, 0.06)
+			sm.sky_horizon_color = Color(0.32, 0.11, 0.34)
+			sm.sky_curve = 0.10
+			sm.ground_bottom_color = Color(0.01, 0.01, 0.025)
+			sm.ground_horizon_color = Color(0.12, 0.06, 0.17)
 			sm.sun_angle_max = 0.0
 			sky.sky_material = sm
 			sky.radiance_size = Sky.RADIANCE_SIZE_64
 			env.sky = sky
 			env.background_mode = Environment.BG_SKY
 			env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-			env.ambient_light_energy = 1.2
+			env.ambient_light_energy = 1.35
 			env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 			env.glow_enabled = true
-			env.glow_intensity = 0.7
-			env.glow_bloom = 0.08
-			env.glow_hdr_threshold = 1.0
-			env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+			env.glow_intensity = 0.35
+			env.glow_bloom = 0.0
+			env.glow_hdr_threshold = 1.35
+			env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 			env.fog_enabled = true
-			env.fog_light_color = Color(0.11, 0.06, 0.17)
-			env.fog_density = 0.0055
-			env.fog_sky_affect = 0.3
+			env.fog_light_color = Color(0.14, 0.09, 0.22)
+			env.fog_density = 0.0028
+			env.fog_sky_affect = 0.25
 
 
 ## Rotate the moonlight with the scrolling world (yaw = world node's rotation.y).
@@ -191,8 +191,15 @@ func lit(c: Color, gloss := 0.0, tex := "grain", uvs := Vector2(0.5, 0.5)) -> Ma
 		_:
 			var s := StandardMaterial3D.new()
 			s.albedo_color = c
-			s.metallic = 0.8 if gloss > 0.0 else 0.15
-			s.roughness = 0.16 if gloss > 0.0 else 0.5
+			if gloss > 0.0:
+				s.metallic = 0.22
+				s.roughness = 0.26
+				s.emission_enabled = true
+				s.emission = c
+				s.emission_energy_multiplier = 0.24
+			else:
+				s.metallic = 0.12
+				s.roughness = 0.5
 			m = s
 	_mats[key] = m
 	return m
@@ -256,7 +263,7 @@ func building(i: int, far := false) -> Material:
 				"fog_color": fog_col, "fog_amt": 0.85 if far else 1.0, "emit": 0.5 if far else 0.0}, true)
 		_:
 			var pal2 := [Color(0.17, 0.19, 0.28), Color(0.24, 0.17, 0.28), Color(0.14, 0.21, 0.25), Color(0.22, 0.2, 0.2)]
-			var p := {"albedo": pal2[i % pal2.size()], "seed": float(i % 12) * 1.37, "glow": 1.4 if far else 2.0}
+			var p := {"albedo": pal2[i % pal2.size()], "seed": float(i % 12) * 1.37, "glow": 1.15 if far else 1.55}
 			m = _sm("RAIN_BUILDING", p, true)
 			if not far:
 				# Reflection: windows only (walls black), so the road mirrors just the lights.
@@ -458,6 +465,7 @@ func halo_material() -> Material:
 		s.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		s.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		s.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		s.albedo_color = Color(0.55, 0.55, 0.55, 1.0)
 		s.albedo_texture = tex_get("radial")
 		s.vertex_color_use_as_albedo = true
 		s.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED

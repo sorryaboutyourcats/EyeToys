@@ -236,16 +236,22 @@ void vertex() {
 }
 void fragment() {
 	vec3 n = normalize(wn);
-	vec3 col = albedo.rgb * (0.4 + 0.5 * max(dot(n, normalize(light_dir)), 0.0)) * wall;
-	col += vec3(0.30, 0.06, 0.24) * exp(-abs(wp.y) / 7.0) * 0.22 * wall;   // neon bounce near the street
+	vec3 col = albedo.rgb * (0.48 + 0.52 * max(dot(n, normalize(light_dir)), 0.0)) * wall;
+	col += vec3(0.30, 0.08, 0.28) * exp(-abs(wp.y) / 7.0) * 0.24 * wall;   // neon bounce near the street
 	if (abs(n.y) < 0.5) {
 		vec2 g = UV / vec2(1.9, 3.1);
+		vec2 fw = max(fwidth(g), vec2(0.001));
 		vec2 cell = floor(g);
 		vec2 f = fract(g);
-		float win = step(0.18, f.x) * step(f.x, 0.82) * step(0.25, f.y) * step(f.y, 0.78);
+		float wx = smoothstep(0.18 - fw.x, 0.18 + fw.x, f.x) * (1.0 - smoothstep(0.82 - fw.x, 0.82 + fw.x, f.x));
+		float wy = smoothstep(0.25 - fw.y, 0.25 + fw.y, f.y) * (1.0 - smoothstep(0.78 - fw.y, 0.78 + fw.y, f.y));
+		float win = wx * wy;
+		float detail = 1.0 - smoothstep(0.35, 0.95, max(fw.x, fw.y));
 		float h = hash(cell);
 		vec3 wc = h > 0.92 ? vec3(0.4, 0.8, 1.0) : (h > 0.88 ? vec3(1.0, 0.3, 0.6) : vec3(1.0, 0.72, 0.38));
-		col = mix(col, h > 0.68 ? wc * glow * (0.5 + 0.5 * hash(cell + 9.0)) : vec3(0.012, 0.016, 0.03) * wall, win);
+		vec3 lit_win = h > 0.68 ? wc * glow * (0.55 + 0.45 * hash(cell + 9.0)) : vec3(0.02, 0.024, 0.045) * wall;
+		vec3 avg_win = col + vec3(0.28, 0.22, 0.16) * glow * 0.12;
+		col = mix(avg_win, mix(col, lit_win, win), detail);
 	}
 	ALBEDO = col;
 }
@@ -273,10 +279,12 @@ void fragment() {
 	float split = UV2.x;
 	vec2 tp = vec2(x, mod(s, 512.0));
 	vec3 V = normalize(CAMERA_POSITION_WORLD - wp);
-	float puddle = smoothstep(0.42, 0.62, vnoise(tp * vec2(0.5, 0.16)) * 0.7 + vnoise(tp * 1.7) * 0.3);
-	float grain = vnoise(tp * 9.0);
-	vec3 base = vec3(0.022, 0.023, 0.032) * (0.7 + 0.6 * grain);
-	float aa = fwidth(x) + 0.0001;
+	float dist = length(wp - CAMERA_POSITION_WORLD);
+	float near_detail = 1.0 - smoothstep(14.0, 50.0, dist);
+	float puddle = smoothstep(0.42, 0.62, vnoise(tp * vec2(0.45, 0.14)) * 0.75 + vnoise(tp * 1.1) * 0.25);
+	float grain = vnoise(tp * 3.5);
+	vec3 base = vec3(0.015, 0.017, 0.025) * (1.0 + (grain - 0.5) * 0.22 * near_detail);
+	float aa = fwidth(x) * 1.15 + 0.0001;
 	float dash = step(mod(s, 12.0), 6.0);
 	float ln = 0.0;
 	for (int i = -1; i <= 1; i++) {
@@ -286,21 +294,22 @@ void fragment() {
 	}
 	ln = max(ln, 1.0 - smoothstep(0.1 - aa, 0.1 + aa, abs(abs(x) - 7.4)));
 	if (split > 0.3) ln = max(ln, 1.0 - smoothstep(0.1 - aa, 0.1 + aa, abs(abs(x) - 0.3)));
-	base = mix(base, vec3(0.34, 0.34, 0.36), ln * (0.9 - 0.5 * puddle));
-	vec2 warp = (vec2(vnoise(tp * vec2(14.0, 5.0)), vnoise(tp * vec2(14.0, 5.0) + 31.0)) - 0.5) * vec2(0.004, 0.007) * (1.0 - 0.8 * puddle);
-	float smear = mix(0.026, 0.006, puddle);
-	float lod = mix(2.6, 0.0, puddle);
+	base = mix(base, vec3(0.54, 0.56, 0.62), ln * (0.95 - 0.25 * puddle));
+	vec2 warp = (vec2(vnoise(tp * vec2(4.0, 1.6)), vnoise(tp * vec2(4.0, 1.6) + 31.0)) - 0.5) * vec2(0.0016, 0.0028) * (1.0 - 0.85 * puddle) * near_detail;
+	float smear = mix(0.009, 0.0018, puddle);
+	float lod = mix(1.0, 0.0, puddle);
 	vec3 refl = vec3(0.0);
 	float wsum = 0.0;
-	for (int i = -3; i <= 3; i++) {
-		float wt = 1.0 - abs(float(i)) / 4.0;
+	for (int i = -2; i <= 2; i++) {
+		float wt = 1.0 - abs(float(i)) / 3.0;
 		refl += textureLod(screen_tex, SCREEN_UV + warp + vec2(0.0, float(i) * smear), lod).rgb * wt;
 		wsum += wt;
 	}
 	refl /= wsum;
-	float fres = mix(0.35, 1.0, pow(1.0 - max(V.y, 0.0), 3.0));
-	float k = fres * mix(0.55, 0.95, puddle);
-	ALBEDO = base * (1.0 - 0.5 * k) + refl * k;
+	float lane_calm = mix(0.34, 0.72, smoothstep(2.2, 7.2, abs(x)));
+	float fres = mix(0.28, 0.80, pow(1.0 - max(V.y, 0.0), 3.0));
+	float k = fres * mix(0.32, 0.62, puddle) * lane_calm;
+	ALBEDO = base * (1.0 - 0.35 * k) + refl * k;
 }
 """
 
@@ -308,8 +317,8 @@ void fragment() {
 const RAIN_STREAKS := """
 shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, world_vertex_coords, fog_disabled, depth_draw_never;
-uniform vec4 albedo : source_color = vec4(0.65, 0.75, 1.0, 0.2);
-uniform float fall_speed = 24.0;
+uniform vec4 albedo : source_color = vec4(0.65, 0.75, 1.0, 0.14);
+uniform float fall_speed = 16.0;
 uniform float height = 13.0;
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
@@ -651,13 +660,13 @@ void sky() {
 	vec3 d = normalize(EYEDIR);
 	float y = max(d.y, 0.0);
 	vec3 col = mix(hor, top, pow(y, 0.6));
-	vec2 uv = vec2(atan(d.x, -d.z) * 2.6, asin(clamp(d.y, -1.0, 1.0)) * 4.2 + 0.3) * scale + seed;
+	vec2 uv = d.xz / (max(d.y, 0.04) + 0.32) * (1.8 * scale) + seed;
 	float n = cloud(uv);
 	float dens = smoothstep(cover, cover + soft, n);
-	float n2 = cloud(uv + vec2(-0.05, 0.12));
-	float lit = clamp(0.6 + (n - n2) * 3.0, 0.0, 1.0);
+	float n2 = cloud(uv + vec2(-0.08, 0.10));
+	float lit = clamp(0.58 + (n - n2) * 2.8, 0.0, 1.0);
 	vec3 cc = mix(c_shade, c_lit, lit);
-	col = mix(col, cc, dens * smoothstep(0.0, 0.06, d.y) * 0.95);
+	col = mix(col, cc, dens * smoothstep(0.02, 0.18, d.y) * 0.94);
 	col = mix(hor, col, smoothstep(-0.02, 0.08, d.y));
 	COLOR = col;
 }

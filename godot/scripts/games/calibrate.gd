@@ -40,6 +40,8 @@ var target: MeshInstance3D
 var halo: DwellRing
 var total := 0
 var was_enabled := true
+var tip_panel: GazePanel
+var tip_btn: GazePanel
 
 
 func start(p_ctx) -> void:
@@ -47,8 +49,8 @@ func start(p_ctx) -> void:
 	gaze = ctx.gaze
 	was_enabled = gaze.calib_enabled
 	gaze.calib_enabled = false  # measure raw tracker output
-	center = gaze.head_origin
-	base_yaw = UI.yaw_of(gaze.head_dir)
+	center = Vector3(0.0, gaze.head_origin.y, 0.0)
+	base_yaw = 0.0
 	var rest: Array = []
 	for p in PITCHES:
 		for y in YAWS:
@@ -67,11 +69,55 @@ func start(p_ctx) -> void:
 	add_child(target)
 	halo = DwellRing.new(0.08, Color(1.0, 0.85, 0.3, 0.9), true)
 	add_child(halo)
-	_next()
+	var tip_seen := bool(UI.get_setting("ui", "calib_tip_seen", false)) or bool(ctx.autotest)
+	if not tip_seen:
+		_show_tip()
+	else:
+		_next()
 
 
 func stop() -> void:
 	gaze.calib_enabled = was_enabled
+	ctx.in_game_menu = false
+	if is_instance_valid(tip_btn):
+		ctx.remove_card(tip_btn)
+		tip_btn = null
+	if is_instance_valid(tip_panel):
+		tip_panel.queue_free()
+		tip_panel = null
+
+
+func _show_tip() -> void:
+	state = "tip"
+	target.visible = false
+	halo.visible = false
+	ctx.in_game_menu = true
+	tip_panel = GazePanel.new(Vector2(1.45, 0.44), "Before you calibrate:\n\nDo not move your head during the calibration process.\nMove only your eyes to look at each dot.", 30, Color(0.08, 0.10, 0.14, 0.95))
+	add_child(tip_panel)
+	tip_panel.global_position = UI.place(center, base_yaw, 0.0, 5.0, DIST)
+	tip_panel.look_at(center, Vector3.UP, true)
+	tip_btn = GazePanel.new(Vector2(0.88, 0.22), "Okay (don't show again)", 32, Color(0.14, 0.46, 0.22, 0.96))
+	ctx.add_card(self, tip_btn, 1.4, _dismiss_tip)
+	tip_btn.global_position = UI.place(center, base_yaw, 0.0, -10.0, DIST)
+	tip_btn.look_at(center, Vector3.UP, true)
+
+
+func _dismiss_tip() -> void:
+	if state != "tip":
+		return
+	UI.set_setting("ui", "calib_tip_seen", true)
+	if is_instance_valid(tip_panel):
+		tip_panel.queue_free()
+		tip_panel = null
+	if is_instance_valid(tip_btn):
+		ctx.remove_card(tip_btn)
+		tip_btn = null
+	ctx.in_game_menu = false
+	center = Vector3(0.0, gaze.head_origin.y, 0.0)
+	base_yaw = 0.0
+	target.visible = true
+	halo.visible = true
+	_next()
 
 
 func _next() -> void:
@@ -89,6 +135,8 @@ func _next() -> void:
 
 
 func tick(delta: float) -> void:
+	if state == "tip":
+		return
 	t += delta
 	halo.look_at(gaze.head_origin, Vector3.UP, true)
 	# Shrinking halo draws the eye to the exact centre.

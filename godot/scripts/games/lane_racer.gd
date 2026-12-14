@@ -35,7 +35,7 @@ extends Node3D
 ## shifts: the engine smokes, then blows), `--racer-revs-shift` (shifts a second after the smoke starts).
 
 const ID := "laneracer"
-const TITLE := "Lane Racer"
+const TITLE := "race"
 const BLURB := "Eyes open = gas, closed = brake.\nLook at a lane to switch lanes.\nCity · koi river · catnip meadow."
 
 const LANES := [-5.4, -1.8, 1.8, 5.4]
@@ -58,13 +58,29 @@ const BRAKE := 30.0
 const SPAWN_Z := -330.0
 const SHIFT_GREEN := [7600.0, 8800.0]
 const JUMP_GRAVITY := 30.0
+## Differential wink detector: easy to trigger (even while looking down or with
+## sympathetic squint in the other eye), fires once per wink until the eye reopens,
+## and suppresses blink/brake onset and asymmetric recovery.
+const WINK_SHUT := 0.45
+const WINK_OPEN := 0.45
+const WINK_DIFF := 0.32
+const WINK_REARM_OPEN := 0.58
+const WINK_REARM_DIFF := 0.15
+const WINK_HOLD := 0.055
+const BLINK_VETO := 0.14
+const STEER_OPEN_MIN := 0.68  # when open_to_steer is on, both eyes must be at least this open to switch lanes
+const ADJACENT_LANES_ONLY := true  # restrict gaze lane switching & floor pads to current/adjacent lanes (±1)
+const LANE_PICK_MAX_DX := 2.2  # max lateral distance (m) from a pickable lane center before gaze pick is ignored
+const HYBRID_PICK_ZONE := true  # draw adjacent pads beside vehicle + invert unlock buffer so visual far bar always unlocks
 ## Lane picking: only gaze on the road between PICK_NEAR and PICK_FAR metres ahead of
 ## the car (the painted zone) changes lanes. Looking further down the road, or up at
 ## signs, locks the lanes (the zone turns grey) so you can look ahead freely.
 ## (Per level like the camera: RacerLevel `camera`.)
 var PICK_NEAR := -3.0
-var PICK_START := 3.5         # where the painted pads begin (just past the car's nose)
+var PICK_START := 3.5         # where the current-lane painted pad begins (just past the car's nose)
+var PICK_ADJ_START := 3.5     # where adjacent-lane pads begin (extended beside vehicle in hybrid mode)
 var PICK_FAR := 18.0
+var PICK_DRAW_FAR := 18.0     # where the painted pads end (inside PICK_UNLOCK in hybrid mode)
 var PICK_UNLOCK := 15.0       # once locked, look this close again to unlock (no flicker at the edge)
 var PICK_BAR := 2.5           # depth of the bright line that marks the end of the zone
 var PICK_Y := 0.05            # height of the pads above the road
@@ -96,17 +112,30 @@ var state := "intro"      # intro | countdown | race | finish
 var state_t := 0.0
 var manual := false
 var horn := true            # left wink honks
+var open_to_steer := false
 var lwink_t := 0.0
 var honk_cool := 0.0
 var honks := 0
+var blink_veto_t := 0.0
+var lwink_state := {"t": 0.0, "fired": false}
+var rwink_state := {"t": 0.0, "fired": false}
 var initials := ""
 var initials_typed := false
 var name_pointer := ""      # main.pointer_hand as last shown on the initials panel
 var name_panel: GazePanel
 var name_cards: Array[GazePanel] = []
+var online_run_id := ""
+var run_splits: Array = []
+var split_next := 0
+var intro_meta: Dictionary = {}
+var race_frames := 0
+var race_eye_frames := 0
+var race_forced_head := false
+var race_used_xr := false
 var autopilot := false
 var auto_brake := false
 var auto_lift := false
+var auto_cool := false
 
 var speed := 0.0
 var dist := 0.0
@@ -146,6 +175,7 @@ var overlaps := 0           # (dev) traffic-on-traffic overlaps seen by the auto
 var overlap_seen := {}
 var frametimes := false     # dev (--racer-frametimes)
 var ft: Array = []
+var ft_wall: Array = []
 var ft_notes: Array = []
 var no_gap := false         # dev (--racer-nogap): traffic does not keep its distance (to prove the overlap check)
 var turned := 0             # traffic that has turned off into a cross street
@@ -201,6 +231,7 @@ var gaze_lane := 1
 var gaze_lane_t := 0.0
 var gaze_ahead := false     # looking past the pick zone: lanes locked
 var gaze_hover := -1
+var gaze_pick_vis := 0.0  # 0..1 proximity-based indicator visibility (1 in zone, barely visible when looking ahead)
 var picker: MeshInstance3D
 var picker_mesh: ImmediateMesh
 var pick_fill: Array[Color] = [Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0)]
@@ -222,6 +253,9 @@ var bell_t := 0.0
 var horn_stage := 0
 var anchor: Node3D          # follows the rig; holds the dashboard
 var dash: GazePanel
+var eye_hud_on := false
+var eye_hud: Node3D
+var eye_hud_eyes: Array = []
 var msg_panel: GazePanel
 var msg_t := 0.0
 var rpm_fill: MeshInstance3D
@@ -286,6 +320,16 @@ func start(p_ctx) -> void:
 		PICK_UNLOCK = ahead.call(deg.unlock)
 		PICK_BAR = PICK_FAR - float(ahead.call(deg.bar))
 		print("[racer] pick zone from angles: near %.1f start %.1f far %.1f unlock %.1f bar %.1f m ahead" % [PICK_NEAR, PICK_START, PICK_FAR, PICK_UNLOCK, PICK_BAR])
+	var pz := resolve_pick_zone({
+		"near": PICK_NEAR, "start": PICK_START, "far": PICK_FAR, "unlock": PICK_UNLOCK, "bar": PICK_BAR,
+	}, HYBRID_PICK_ZONE)
+	PICK_NEAR = pz.near
+	PICK_START = pz.start
+	PICK_ADJ_START = pz.adj_start
+	PICK_DRAW_FAR = pz.draw_far
+	PICK_UNLOCK = pz.unlock
+	PICK_FAR = pz.far
+	PICK_BAR = pz.bar
 	leap = L.get("leap", {})
 	boost = L.get("boost", {})
 	JUMP_G = leap.get("gravity", JUMP_G)
@@ -297,6 +341,7 @@ func start(p_ctx) -> void:
 	live_traffic = L.get("live_traffic", false)
 	manual = L.gears and (UI.get_setting("laneracer", "manual", false) or hold_revs)
 	horn = L.get("horn", true)      # where a level has a horn it is always on (no option)
+	open_to_steer = bool(UI.get_setting("laneracer", "open_to_steer", false))
 	trng.seed = L.traffic_seed
 	qrng.seed = L.queue_seed
 	ctx.set_env_props_visible(false)
@@ -368,6 +413,46 @@ static func current_level() -> int:
 	if n <= 0:
 		n = int(UI.get_setting("laneracer", RacerLevel.SETTING, 1))
 	return n if RacerLevel.DEFS.has(n) else 1
+
+
+## Compute effective lane-picking distances from base level camera settings.
+## When `hybrid` is true:
+##  - adjacent lane pads extend back beside the vehicle (`adj_start`), matching the reliable steep-angle zone
+##  - visual pads end (`draw_far`) closer than `unlock`, so glancing at ANY part of a pad (even its bright far bar) unlocks steering
+static func resolve_pick_zone(base: Dictionary, hybrid: bool) -> Dictionary:
+	var out := {
+		"near": float(base.near),
+		"start": float(base.start),
+		"adj_start": float(base.start),
+		"draw_far": float(base.far),
+		"unlock": float(base.unlock),
+		"far": float(base.far),
+		"bar": float(base.bar),
+	}
+	if hybrid:
+		out.adj_start = maxf(float(base.near) + 0.3, -2.5)
+		out.draw_far = minf(float(base.far) - 4.0, float(base.unlock) - 1.5)
+		out.unlock = float(base.unlock) + 1.5
+		out.far = float(base.far) + 2.0
+		out.bar = minf(float(base.bar), 2.0)
+	return out
+
+
+## Continuous 0..1 visibility for the lane indicators based on eye distance from the pick zone.
+## 1.0 inside the zone; smoothly fades down to ~0.06 ("barely visible") as gaze moves ahead toward the horizon,
+## and to 0.0 when looking high above the horizon or far off to the sides.
+static func picker_visibility(in_zone: bool, ahead: float, d_y: float, draw_far: float, near: float, lat_err: float) -> float:
+	if in_zone:
+		return 1.0
+	if d_y > -0.012:
+		return lerpf(0.06, 0.0, clampf((d_y + 0.012) / 0.18, 0.0, 1.0))
+	var over := maxf(0.0, ahead - draw_far)
+	var under := maxf(0.0, near - ahead)
+	var far_t := pow(1.0 - clampf(over / 35.0, 0.0, 1.0), 1.8)
+	var near_t := 1.0 - clampf(under / 4.0, 0.0, 1.0)
+	var lat_over := maxf(0.0, lat_err - LANE_PICK_MAX_DX)
+	var lat_t := 1.0 - clampf(lat_over / 5.0, 0.0, 1.0)
+	return lerpf(0.06, 1.0, far_t * near_t) * lat_t
 
 
 ## Play a level sound: levels can rename the game's sounds (bell -> temple bell, honk -> bloop...).
@@ -442,36 +527,11 @@ func _apply_style(id: String) -> void:
 
 
 func _build_rain() -> void:
-	var r := RandomNumberGenerator.new()
-	r.seed = 5
-	# Sparse streaks, kept away from the middle of the view (the road ahead).
-	var q := QuadMesh.new()
-	q.size = Vector2(0.016, 0.8)
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = q
-	mm.instance_count = 260
-	for i in mm.instance_count:
-		var z := -r.randf_range(3.0, 45.0)
-		var half := 3.0 + -z * 0.9
-		var x := r.randf_range(-half, half)
-		var clear := 2.6 + -z * 0.13
-		if absf(x) < clear:
-			x = signf(x + 0.001) * (clear + r.randf() * (half - clear))
-		var b := Basis.from_euler(Vector3(-0.3, 0, 0.1 + r.randf_range(-0.03, 0.03)))
-		mm.set_instance_transform(i, Transform3D(b.scaled(Vector3(1.0 + -z * 0.05, 1.0 + r.randf() * 0.6, 1)), Vector3(x, r.randf_range(0.0, 13.0), z)))
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	var sm := ShaderMaterial.new()
-	sm.shader = RacerStyle.shader("RAIN_STREAKS")
-	mmi.material_override = sm
-	mmi.custom_aabb = AABB(Vector3(-60, -5, -60), Vector3(120, 30, 120))
-	fx.add_child(mmi)
 	# Light for the lit (non-emissive) surfaces: cool moon, warm street glow, underglow.
 	var moon := DirectionalLight3D.new()
 	moon.rotation_degrees = Vector3(-55, 160, 0)
 	moon.light_color = Color(0.5, 0.6, 1.0)
-	moon.light_energy = 0.3
+	moon.light_energy = 0.85
 	fx.add_child(moon)
 	for sx: float in [-1.0, 1.0]:
 		var ol := OmniLight3D.new()
@@ -508,6 +568,25 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # ---------------------------------------------------------------- world placement
 
+## True when lane is either the current lane or immediately adjacent (±1), or always true when disabled.
+static func lane_is_adjacent(lane: int, cur_lane: int, adjacent_only: bool) -> bool:
+	return true if not adjacent_only else absi(lane - cur_lane) <= 1
+
+
+## Nearest lane index to the car's current lateral position.
+func _current_lane() -> int:
+	var best := 0
+	for i in range(1, LANES.size()):
+		if absf(car_x - (LANES[i] as float)) < absf(car_x - (LANES[best] as float)):
+			best = i
+	return best
+
+
+## True when a lane can currently be picked/shown on the floor indicator.
+func _lane_pickable(l: int) -> bool:
+	return _lane_ok(l) and lane_is_adjacent(l, _current_lane(), ADJACENT_LANES_ONLY)
+
+
 ## True while the median (or the ramp) walls off some lanes.
 func _lane_ok(l: int) -> bool:
 	if airborne or on_ramp:
@@ -538,11 +617,13 @@ func _s_at(z: float) -> float:
 	return dist + (CAR_Z - z)
 
 
-func _emissive(c: Color) -> StandardMaterial3D:
+func _emissive(c: Color, rp := 1) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.albedo_color = c
 	m.disable_fog = true
+	m.render_priority = rp
 	return m
 
 
@@ -553,6 +634,7 @@ func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -> MeshIns
 	mi.mesh = b
 	mi.material_override = mat
 	mi.position = pos
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
 
@@ -572,10 +654,10 @@ func _build_dashboard() -> void:
 	anchor.add_child(dash)
 	dash.position = UI.place(c, 0.0, 0.0, 9.0, 3.2)
 	dash.look_at(anchor.to_global(c), Vector3.UP, true)
-	var bar_bg := _box(dash, Vector3(1.1, 0.045, 0.005), Vector3(0, -0.14, 0), _emissive(Color(0.12, 0.12, 0.15)))
+	var bar_bg := _box(dash, Vector3(1.1, 0.045, 0.005), Vector3(0, -0.14, 0), _emissive(Color(0.12, 0.12, 0.15), 1))
 	bar_bg.name = "rpm_bg"
-	green_zone = _box(dash, Vector3(1.1 * (SHIFT_GREEN[1] - SHIFT_GREEN[0]) / 8000.0, 0.05, 0.004), Vector3(-0.55 + 1.1 * ((SHIFT_GREEN[0] + SHIFT_GREEN[1]) * 0.5 - 1000.0) / 8000.0, -0.14, 0.002), _emissive(Color(0.1, 0.6, 0.2)))
-	rpm_fill_mat = _emissive(Color(1.5, 1.2, 0.3))
+	green_zone = _box(dash, Vector3(1.1 * (SHIFT_GREEN[1] - SHIFT_GREEN[0]) / 8000.0, 0.05, 0.004), Vector3(-0.55 + 1.1 * ((SHIFT_GREEN[0] + SHIFT_GREEN[1]) * 0.5 - 1000.0) / 8000.0, -0.14, 0.002), _emissive(Color(0.1, 0.6, 0.2), 2))
+	rpm_fill_mat = _emissive(Color(1.5, 1.2, 0.3), 3)
 	rpm_fill = _box(dash, Vector3(1.1, 0.03, 0.006), Vector3(0, -0.14, 0.006), rpm_fill_mat)
 	msg_panel = GazePanel.new(Vector2(1.6, 0.22), "", 64, Color(0, 0, 0, 0))
 	anchor.add_child(msg_panel)
@@ -583,6 +665,66 @@ func _build_dashboard() -> void:
 	msg_panel.look_at(anchor.to_global(c), Vector3.UP, true)
 	msg_panel.label.outline_size = 12
 	msg_panel.label.outline_modulate = Color(0, 0, 0, 0.8)
+	eye_hud_on = bool(UI.get_setting("laneracer", "eye_hud", false))
+	if eye_hud_on:
+		_build_eye_hud()
+
+
+func _eye_hud_quad(parent: Node3D, size: Vector2, pos: Vector3, mat: Material, rp := 1) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var q := QuadMesh.new()
+	q.size = size
+	mi.mesh = q
+	mi.material_override = mat
+	mi.position = pos
+	parent.add_child(mi)
+	if mat is StandardMaterial3D:
+		(mat as StandardMaterial3D).render_priority = rp
+	return mi
+
+
+func _build_eye_hud() -> void:
+	eye_hud = Node3D.new()
+	eye_hud.position = Vector3(0.0, 0.29 if L.get("hud", "") == "count" else 0.22, 0.0)
+	dash.add_child(eye_hud)
+	eye_hud_eyes.clear()
+	_eye_hud_quad(eye_hud, Vector2(0.46, 0.17), Vector3(0, 0, 0.001), UI.unshaded(Color(0.03, 0.04, 0.08, 0.78)), 1)
+	for side in [-1.0, 1.0]:
+		var ex := Node3D.new()
+		ex.position = Vector3(side * 0.115, 0.0, 0.0)
+		eye_hud.add_child(ex)
+		var rim_mat := UI.unshaded(Color(0.35, 0.9, 1.0))
+		_eye_hud_quad(ex, Vector2(0.145, 0.115), Vector3(0, 0, 0.002), rim_mat, 2)
+		_eye_hud_quad(ex, Vector2(0.125, 0.095), Vector3(0, 0, 0.003), UI.unshaded(Color(0.95, 0.96, 0.98)), 3)
+		var iris := Node3D.new()
+		iris.position = Vector3(0, 0, 0.004)
+		ex.add_child(iris)
+		_eye_hud_quad(iris, Vector2(0.056, 0.056), Vector3.ZERO, UI.unshaded(Color(0.2, 0.7, 0.85)), 4)
+		_eye_hud_quad(iris, Vector2(0.028, 0.028), Vector3(0, 0, 0.001), UI.unshaded(Color(0.05, 0.06, 0.09)), 5)
+		var lid := _eye_hud_quad(ex, Vector2(0.13, 0.10), Vector3(0, 0.048, 0.006), UI.unshaded(Color(0.16, 0.19, 0.28)), 6)
+		lid.scale.y = 0.001
+		eye_hud_eyes.append({"rim": rim_mat, "iris": iris, "lid": lid})
+
+
+func _update_eye_hud() -> void:
+	var op: Vector2 = ctx.eye_openness()
+	var ang := gaze.to_head_angles(gaze.raw_dir if gaze.source == "eyes" else gaze.dir)
+	var px := clampf(ang.x / 22.0, -1.0, 1.0) * 0.030
+	var py := clampf(ang.y / 22.0, -1.0, 1.0) * 0.016
+	var col := Color(0.35, 0.9, 1.0)
+	if braking:
+		col = Color(1.0, 0.25, 0.25)
+	elif bool(lwink_state.fired) or bool(rwink_state.fired):
+		col = Color(0.4, 1.0, 0.55)
+	elif throttle < 0.85:
+		col = Color(1.0, 0.78, 0.25)
+	for i in 2:
+		var e: Dictionary = eye_hud_eyes[i]
+		var shut := clampf(1.0 - (op.x if i == 0 else op.y), 0.0, 1.0)
+		(e.lid as MeshInstance3D).scale.y = maxf(shut, 0.001)
+		(e.lid as MeshInstance3D).position.y = 0.048 * (1.0 - shut)
+		(e.iris as Node3D).position = Vector3(px, py, 0.004)
+		(e.rim as StandardMaterial3D).albedo_color = col
 
 
 func _msg(text: String, secs := 1.2, color := Color(1, 1, 1)) -> void:
@@ -599,7 +741,8 @@ func _update_dashboard() -> void:
 		count_pulse = maxf(0.0, count_pulse - get_process_delta_time() * 2.5)
 		dash.label.modulate = Color(1, 1, 1).lerp(Color(0.8, 1.0, 0.45), count_pulse)
 	elif L.gears:
-		var gear_txt := "%d%s" % [gear + 1, " (wink R)" if manual else ""]
+		var show_shift := can_shift_up(manual, gear)
+		var gear_txt := "%d%s" % [gear + 1, " (wink R)" if show_shift else ""]
 		dash.set_text("%s    gear %s\n%s left    %s    crashes %d" % [UI.fmt_speed(kmh / 3.6), gear_txt, UI.fmt_dist(left), _fmt_time(race_t), crashes])
 	else:
 		var count: String = ("    %s" % (str(L.text.count) % _thousands(city.mowed))) if L.text.has("count") else ""
@@ -607,17 +750,20 @@ func _update_dashboard() -> void:
 		dash.set_text("%s%s\n%s left    %s    %s" % [UI.fmt_speed(kmh / 3.6), count, UI.fmt_dist(left), _fmt_time(race_t), third])
 		count_pulse = maxf(0.0, count_pulse - get_process_delta_time() * 2.5)
 		dash.label.modulate = Color(1, 1, 1).lerp(Color(0.75, 1.0, 0.5), count_pulse)
+	var show_shift := can_shift_up(manual, gear)
 	var frac := clampf((rpm - 1000.0) / 8000.0, 0.0, 1.0)
 	rpm_fill.scale = Vector3(maxf(frac, 0.001), 1, 1)
 	rpm_fill.position.x = -0.55 + 0.55 * frac
 	var in_green := rpm >= SHIFT_GREEN[0] and rpm <= SHIFT_GREEN[1]
-	rpm_fill_mat.albedo_color = Color(0.3, 2.0, 0.5) if (manual and in_green) else (Color(2.5, 0.2, 0.2) if (manual and rpm > 8800.0) else Color(1.5, 1.2, 0.3))
+	rpm_fill_mat.albedo_color = Color(0.3, 2.0, 0.5) if (show_shift and in_green) else (Color(2.5, 0.2, 0.2) if rpm > 8800.0 else Color(1.5, 1.2, 0.3))
 	if rev_hot > HOT_SMOKE and fmod(rev_hot, 0.3) < 0.15:      # overheating: the rev bar flashes
 		rpm_fill_mat.albedo_color = Color(3.0, 3.0, 3.0)
-	green_zone.visible = manual
+	green_zone.visible = show_shift
 	if not L.gears:      # no gears, no rev counter
 		rpm_fill.visible = false
 		dash.get_node("rpm_bg").visible = false
+	if eye_hud_on and is_instance_valid(eye_hud):
+		_update_eye_hud()
 
 
 ## 12345.6 -> "12,345"
@@ -638,42 +784,65 @@ static func _fmt_time(t: float) -> String:
 
 func _show_intro() -> void:
 	state = "intro"
+	ctx.in_game_menu = true
 	var c := Vector3(0, center.y, 0)
 	var lids_ok: bool = ctx.has_eyelid_data() or not gaze.xr_active
-	var note := "" if lids_ok else "\n(No eyelid data: gas is automatic, close your eyes to brake.\nTurn on OSC in SteamVR's Steam Link settings for full control.)"
+	var note := "" if (level != 1 or lids_ok) else "\n(No eyelid data: gas is automatic, close your eyes to brake.\nTurn on OSC in SteamVR's Steam Link settings for full control.)"
 	var best := RacerBoard.best(level)
-	var best_txt := "" if best.is_empty() else "\nRecord: %s %s" % [best.name, RacerBoard.show(level, RacerBoard.value(level, best))]
+	var local_txt := "" if best.is_empty() else "Local: %s %s" % [best.name, RacerBoard.show(level, RacerBoard.value(level, best))]
 	var rule := "Time + 10 s per crash."
 	if RacerBoard.mode(level) == "nip":
 		rule = "A crash costs %d m of catnip." % int(L.get("crash_nip", 0))
-	intro_panel = GazePanel.new(Vector2(1.6, 0.56), "LANE RACER  ·  LEVEL %d: %s\n%s\n%s%s%s" % [level, str(L.name).to_upper(), L.text.intro, rule, best_txt, note], 26)
+	intro_meta = {"rule": rule, "local_txt": local_txt, "note": note}
+	intro_panel = GazePanel.new(Vector2(1.6, 0.56), _intro_text(), 26)
 	anchor.add_child(intro_panel)
 	intro_panel.position = UI.place(c, 0.0, 0.0, 11.0, 2.4)
 	intro_panel.look_at(anchor.to_global(c), Vector3.UP, true)
 	dash.visible = false
-	# Big cards, well apart: Start in the middle; below it Gears (where the level has them) and the level switch.
+	if not autopilot and not ctx.autotest:
+		RacerBoard.fetch_online(self, level, func(ok: bool, _data: Dictionary) -> void:
+			if ok and state == "intro" and is_instance_valid(intro_panel):
+				intro_panel.set_text(_intro_text()))
+	# Big cards, well apart: Start in the middle; below it Gears (where the level has them), Next level, and Exit at the bottom.
 	var solid := Color(0.08, 0.09, 0.13, 0.96)
 	var start_card := GazePanel.new(Vector2(0.8, 0.28), "Start", 64, solid)
-	ctx.add_card(anchor, start_card, 0.8, _start_countdown)
-	start_card.position = UI.place(c, 0.0, 0.0, -4.0, 2.4)
+	ctx.add_card(anchor, start_card, 1.3, _start_countdown)
+	start_card.position = UI.place(c, 0.0, 0.0, -3.5, 2.4)
 	intro_cards.append(start_card)
 	if L.gears:
 		var gears_card := GazePanel.new(Vector2(0.7, 0.24), "", 40, solid)
 		var set_gears_text := func():
 			gears_card.set_text("Gears: MANUAL" if manual else "Gears: AUTO")
 		set_gears_text.call()
-		ctx.add_card(anchor, gears_card, 0.8, func():
+		ctx.add_card(anchor, gears_card, 1.3, func():
 			manual = not manual
 			UI.set_setting("laneracer", "manual", manual)
 			set_gears_text.call())
-		gears_card.position = UI.place(c, 0.0, -11.0, -13.0, 2.4)
+		gears_card.position = UI.place(c, 0.0, -11.0, -12.0, 2.4)
 		intro_cards.append(gears_card)
 	var level_card := GazePanel.new(Vector2(0.7, 0.24), "Next level", 40, solid)
-	ctx.add_card(anchor, level_card, 0.9, _next_level)
-	level_card.position = UI.place(c, 0.0, 11.0 if L.gears else 0.0, -13.0, 2.4)
+	ctx.add_card(anchor, level_card, 1.4, _next_level)
+	level_card.position = UI.place(c, 0.0, 11.0 if L.gears else 0.0, -12.0, 2.4)
 	intro_cards.append(level_card)
+	var exit_card := GazePanel.new(Vector2(0.6, 0.22), "Exit", 40, solid)
+	ctx.add_card(anchor, exit_card, 1.5, ctx.show_menu)
+	exit_card.position = UI.place(c, 0.0, 0.0, -20.0, 2.4)
+	intro_cards.append(exit_card)
 	for card in intro_cards:
 		card.look_at(anchor.to_global(c), Vector3.UP, true)
+
+
+func _intro_text() -> String:
+	var w := RacerBoard.online_best(level)
+	var world_txt := "" if w.is_empty() else "World: %s %s" % [str(w.get("name", "???")), RacerBoard.show(level, RacerBoard.value(level, w))]
+	var local_txt: String = str(intro_meta.get("local_txt", ""))
+	var rec_parts: Array[String] = []
+	if world_txt != "":
+		rec_parts.append(world_txt)
+	if local_txt != "":
+		rec_parts.append(local_txt)
+	var rec_line := "" if rec_parts.is_empty() else "\n" + "  ·  ".join(rec_parts)
+	return "RACE  ·  LEVEL %d: %s\n%s\n%s%s%s" % [level, str(L.name).to_upper(), L.text.intro, str(intro_meta.get("rule", "")), rec_line, str(intro_meta.get("note", ""))]
 
 
 ## The Level card: save the next level and restart the game in it.
@@ -689,6 +858,7 @@ func _next_level() -> void:
 func _start_countdown() -> void:
 	if state != "intro":
 		return
+	ctx.in_game_menu = false
 	for c in intro_cards:
 		ctx.remove_card(c)
 	intro_cards.clear()
@@ -696,48 +866,95 @@ func _start_countdown() -> void:
 	dash.visible = true
 	state = "countdown"
 	state_t = 0.0
+	online_run_id = ""
+	run_splits = []
+	split_next = 0
+	race_frames = 0
+	race_eye_frames = 0
+	race_forced_head = gaze.force_head
+	race_used_xr = gaze.xr_active
+	if gaze.xr_active and not gaze.force_head and not autopilot and not ctx.autotest:
+		RacerBoard.start_online_run(self, level, func(rid: String) -> void:
+			online_run_id = rid)
 	print("[racer] start level %d (manual gears: %s, horn: %s, eyelid data: %s, style: %s)" % [level, manual, horn, ctx.has_eyelid_data(), style.id])
 
 
 # ---------------------------------------------------------------- input
 
+## Single-eye wink step with differential threshold, hysteresis re-arm, and blink veto.
+## Returns true once per wink until `shut` reopens past WINK_REARM_OPEN or the asymmetry drops.
+static func step_wink(shut: float, open_other: float, dt: float, hold: float, vetoed: bool, s: Dictionary) -> bool:
+	var active := not vetoed and shut < WINK_SHUT and open_other > WINK_OPEN and (open_other - shut) > WINK_DIFF
+	var triggered := false
+	if active:
+		s["t"] = float(s.t) + dt
+		if float(s.t) > hold and not bool(s.fired):
+			s["fired"] = true
+			triggered = true
+	else:
+		s["t"] = maxf(0.0, float(s.t) - dt * 2.0)
+		if shut > WINK_REARM_OPEN or (open_other - shut) < WINK_REARM_DIFF:
+			s["fired"] = false
+	return triggered
+
+
+static func can_steer_with_eyes(op: Vector2, open_required: bool) -> bool:
+	if not open_required:
+		return true
+	return op.x >= STEER_OPEN_MIN and op.y >= STEER_OPEN_MIN
+
+
+## True when the player can still shift up (manual mode and below top gear).
+static func can_shift_up(is_manual: bool, cur_gear: int) -> bool:
+	return is_manual and cur_gear < GEARS.size() - 1
+
+
+## True while Level 2 leaps can be triggered and counted (during the race and the post-finish coast).
+static func leap_active_state(st: String) -> bool:
+	return st == "race" or st == "finish"
+
+
 func _eyes() -> void:
+	var dt := get_process_delta_time()
 	var op: Vector2 = ctx.eye_openness()
 	braking = (op.x < 0.3 and op.y < 0.3) or (autopilot and auto_brake)
 	# Throttle follows the more-open eye, so a wink doesn't cut the gas.
 	throttle = 0.0 if braking else clampf((maxf(op.x, op.y) - 0.3) / 0.5, 0.0, 1.0)
 	if autopilot and auto_lift:
 		throttle = 0.0
-	# Right-eye wink: right shut, left open.
-	var winking := op.y < 0.3 and op.x > 0.7
-	wink_cool = maxf(0.0, wink_cool - get_process_delta_time())
-	if winking:
-		wink_t += get_process_delta_time()
-		if wink_t > 0.07 and wink_cool <= 0.0 and manual and state == "race":
-			wink_cool = 0.45
-			_shift_up()
+	if autopilot and auto_cool and not braking:
+		throttle = minf(throttle, 0.5)
+	var both_shut := op.x < 0.35 and op.y < 0.35
+	if both_shut:
+		blink_veto_t = BLINK_VETO
+		lwink_state["t"] = 0.0
+		rwink_state["t"] = 0.0
 	else:
-		wink_t = 0.0
-	# Left-eye wink: left shut, right open = honk.
-	honk_cool = maxf(0.0, honk_cool - get_process_delta_time())
-	if op.x < 0.3 and op.y > 0.7:
-		lwink_t += get_process_delta_time()
-		if not leap.is_empty():
-			# Level 2: the left wink is the leap (once per wink).
-			if lwink_t > float(leap.get("wink_s", 0.1)) and not lwink_fired and state == "race":
-				lwink_fired = true
-				_leap()
-		elif not boost.is_empty():
-			# Level 3: the left wink is the boost (once per wink).
-			if lwink_t > float(boost.get("wink_s", 0.1)) and not lwink_fired and state == "race":
-				lwink_fired = true
-				_boost()
-		elif lwink_t > 0.07 and honk_cool <= 0.0 and horn and state == "race":
+		blink_veto_t = maxf(0.0, blink_veto_t - dt)
+	var vetoed := both_shut or blink_veto_t > 0.0
+	# Right-eye wink: right shut, left open -> manual shift up.
+	wink_cool = maxf(0.0, wink_cool - dt)
+	if step_wink(op.y, op.x, dt, WINK_HOLD, vetoed, rwink_state) and wink_cool <= 0.0 and manual and state == "race":
+		wink_cool = 0.45
+		_shift_up()
+	# Left-eye wink: left shut, right open -> leap (level 2), boost (level 3), or honk (level 1).
+	honk_cool = maxf(0.0, honk_cool - dt)
+	var lwink_hold := WINK_HOLD
+	if not leap.is_empty():
+		lwink_hold = float(leap.get("wink_s", WINK_HOLD))
+	elif not boost.is_empty():
+		lwink_hold = float(boost.get("wink_s", WINK_HOLD))
+	if step_wink(op.x, op.y, dt, lwink_hold, vetoed, lwink_state):
+		if not leap.is_empty() and leap_active_state(state):
+			_leap()
+		elif state == "race" and not boost.is_empty():
+			_boost()
+		elif state == "race" and honk_cool <= 0.0 and horn:
 			honk_cool = HONK_COOL
 			_honk()
-	else:
-		lwink_t = 0.0
-		lwink_fired = false
+	lwink_t = float(lwink_state.t)
+	lwink_fired = bool(lwink_state.fired)
+	wink_t = float(rwink_state.t)
 
 
 ## Boost (level 3): a short burst of speed that eases out, then `cooldown` seconds (from its start) to recharge.
@@ -773,7 +990,7 @@ func _boost_tick(delta: float) -> void:
 
 ## Leap (level 2): a big jump that carries the koi over an obstacle (or a slow fish). It needs `cooldown` seconds to recharge.
 func _leap() -> void:
-	if airborne or state != "race":
+	if airborne or not leap_active_state(state):
 		return
 	if leap_cool > 0.0:
 		_msg(L.text.get("leap_wait", "NOT YET"), 0.5, Color(0.75, 0.75, 0.8))
@@ -831,25 +1048,24 @@ func _honk() -> void:
 ## fork; only lanes the car can reach right now are offered.
 func _gaze_lane() -> int:
 	gaze_hover = -1
+	gaze_pick_vis = 0.0
 	if autopilot:
 		gaze_ahead = false
+		gaze_pick_vis = 1.0
 		return _auto_lane()
+	if not can_steer_with_eyes(ctx.eye_openness(), open_to_steer):
+		return -1
 	var o := gaze.origin
 	var d := gaze.dir
 	if d.y > -0.012:
 		gaze_ahead = d.z < 0.0      # at or above the horizon: looking down the road (or at the HUD)
+		gaze_pick_vis = picker_visibility(false, 999.0, d.y, PICK_DRAW_FAR, PICK_NEAR, 0.0) if d.z < 0.0 else 0.0
 		return -1
 	var hit := o + d * ((PICK_PLANE - o.y) / d.y)
 	var p := world.transform.affine_inverse() * hit
 	var sl := track.locate(p, _s_at(hit.z))
 	# Only the zone just ahead of the car picks lanes; further down the road is "just looking".
 	var ahead := sl.x - dist
-	if ahead > (PICK_UNLOCK if gaze_ahead else PICK_FAR):
-		gaze_ahead = true
-		return -1
-	gaze_ahead = false
-	if ahead < PICK_NEAR:
-		return -1
 	var m := track.split(sl.x)
 	var x := sl.y
 	if m > 0.05:      # fold the two branches back into lane space
@@ -857,9 +1073,22 @@ func _gaze_lane() -> int:
 		x = (minf(x - fx + m, -0.01) if x < fx else maxf(x - fx - m, 0.01)) + fx
 	var best := -1
 	for i in LANES.size():
-		if _lane_ok(i) and (best < 0 or absf(x - LANES[i]) < absf(x - LANES[best])):
+		if _lane_pickable(i) and (best < 0 or absf(x - LANES[i]) < absf(x - LANES[best])):
 			best = i
+	var lat_err := absf(x - LANES[best]) if best >= 0 else 99.0
+	if ahead > (PICK_UNLOCK if gaze_ahead else PICK_FAR):
+		gaze_ahead = true
+		gaze_pick_vis = picker_visibility(false, ahead, d.y, PICK_DRAW_FAR, PICK_NEAR, lat_err)
+		return -1
+	gaze_ahead = false
+	if ahead < PICK_NEAR:
+		gaze_pick_vis = picker_visibility(false, ahead, d.y, PICK_DRAW_FAR, PICK_NEAR, lat_err)
+		return -1
+	if best >= 0 and ADJACENT_LANES_ONLY and lat_err > LANE_PICK_MAX_DX:
+		gaze_pick_vis = picker_visibility(false, ahead, d.y, PICK_DRAW_FAR, PICK_NEAR, lat_err)
+		return -1
 	gaze_hover = best
+	gaze_pick_vis = picker_visibility(best >= 0, ahead, d.y, PICK_DRAW_FAR, PICK_NEAR, lat_err)
 	return best
 
 
@@ -1004,6 +1233,7 @@ func tick(delta: float) -> void:
 	var us := Time.get_ticks_usec() - t0
 	if was == "race":
 		ft.append(us)
+		ft_wall.append(delta * 1000.0)
 		if not RacerGeo.prof.is_empty() or us > 3000:
 			ft_notes.append([us, dist, ", ".join(RacerGeo.prof)])
 	if was == "race" and state != "race":
@@ -1016,6 +1246,10 @@ func tick(delta: float) -> void:
 				over += 1
 		print("[racer] frame times (script, race only): %d frames, median %.2f ms, p90 %.2f, p99 %.2f, max %.2f; over 3x median: %d" % [ft.size(),
 			med / 1000.0, sorted[int(sorted.size() * 0.9)] / 1000.0, sorted[int(sorted.size() * 0.99)] / 1000.0, sorted[-1] / 1000.0, over])
+		var wsorted := ft_wall.duplicate()
+		wsorted.sort()
+		print("[racer] frame times (wall delta, race only): %d frames, median %.2f ms, p90 %.2f, p99 %.2f, max %.2f" % [wsorted.size(),
+			wsorted[wsorted.size() / 2], wsorted[int(wsorted.size() * 0.9)], wsorted[int(wsorted.size() * 0.99)], wsorted[-1]])
 		ft_notes.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
 		var br: Array = []
 		for nt: Array in ft_notes:
@@ -1050,6 +1284,11 @@ func _tick(delta: float) -> void:
 				ctx.sfx.play("start")
 		"race":
 			race_t += delta
+			race_frames += 1
+			if gaze.force_head:
+				race_forced_head = true
+			if gaze.xr_active and gaze.source == "eyes":
+				race_eye_frames += 1
 			_drive(delta)
 		"name", "done":
 			if state == "name" and name_pointer != ctx.pointer_hand:
@@ -1060,7 +1299,7 @@ func _tick(delta: float) -> void:
 			speed = maxf(0.0, speed - 12.0 * delta)
 			_follow(delta)
 			engine_level = maxf(0.0, 1.0 - state_t / 1.2)     # engine winds down past the line
-			if state_t > 2.5:
+			if (state_t > 2.5 and not airborne) or state_t > 4.5:
 				_finish()
 				return
 
@@ -1189,46 +1428,55 @@ func _blow_up() -> void:
 
 
 func _drive(delta: float) -> void:
+	var top_gear := gear >= GEARS.size() - 1
 	if braking:
 		speed = maxf(0.0, speed - BRAKE * delta)
 	else:
 		var a: float = GEAR_ACCEL[gear] * throttle
-		if speed >= GEARS[gear]:
+		var max_v: float = GEARS[gear]
+		if L.gears and top_gear and throttle < 0.85:
+			max_v = GEARS[gear] * (0.78 + 0.22 * throttle)
+		if speed >= max_v:
 			a = 0.0   # rev limiter
 		speed += a * delta
-		if not manual and rpm > 8400.0 and gear < GEARS.size() - 1:
+		if not manual and rpm > 8400.0 and not top_gear:
 			gear += 1
 	speed -= (0.00016 * speed * speed + (2.5 if throttle < 0.1 else 0.0)) * delta
 	speed = maxf(speed, 0.0)
 	while gear > 0 and speed < GEARS[gear - 1] * 0.55:
 		gear -= 1
 	rpm = 1000.0 + clampf(speed / GEARS[gear], 0.0, 1.0) * 8000.0
-	# On the limiter. Automatic: the engine just holds a steady note at top speed. Manual: it bounces off the
-	# limiter, and held there (in any gear but the top one) it overheats: smoke, then it blows up.
-	var limit: bool = manual and speed >= GEARS[gear] - 0.1 and throttle > 0.2
+	# On the limiter: bounces off the limiter and overheats (smoke, then it blows up), in manual gears or
+	# when maxed out in top gear on automatic. Shifting up or easing off (squinting) cools it.
+	var limit: bool = L.gears and speed >= GEARS[gear] - (0.35 if top_gear else 0.1) and throttle > (0.78 if top_gear else 0.2)
 	if limit:
 		rpm += randf_range(-250.0, 0.0)
-	if limit and gear < GEARS.size() - 1:
+	if limit:
 		rev_hot += delta
 		if rev_hot > HOT_SMOKE:
 			hot_warn_t -= delta
 			if hot_warn_t <= 0.0:
 				hot_warn_t = 1.1
-				_msg("ENGINE HOT - SHIFT!", 0.8, Color(1.0, 0.45, 0.2))
+				_msg("ENGINE HOT - SHIFT!" if (manual and not top_gear) else "ENGINE HOT - EASE OFF!", 0.8, Color(1.0, 0.45, 0.2))
 				ctx.sfx.play("tick")
 		if rev_hot > HOT_BLOW:
 			_blow_up()
 	else:
 		rev_hot = maxf(0.0, rev_hot - delta * 2.2)      # shifting or easing off cools it in a second or two
 		hot_warn_t = 0.0
-	if autopilot and L.gears:      # (dev logs and the test autopilot's shifting)
+	if autopilot and L.gears:      # (dev logs and the test autopilot's shifting / cooling)
 		if (rev_hot > HOT_SMOKE) != was_hot:
 			was_hot = rev_hot > HOT_SMOKE
 			print("[racer] engine %s at %.2f s (gear %d, heat %.2f s)" % ["smoking" if was_hot else "no longer smoking", race_t, gear + 1, rev_hot])
 		if manual and revs_shift and rev_hot > HOT_SMOKE + 1.0:
 			_shift_up()
+		if not manual and not hold_revs:
+			if rev_hot > HOT_SMOKE * 0.75:
+				auto_cool = true
+			elif rev_hot < 0.3:
+				auto_cool = false
 		rpm_log_t -= delta
-		if not manual and gear == GEARS.size() - 1 and speed >= GEARS[gear] - 0.1 and rpm_log_t <= 0.0:
+		if not manual and top_gear and speed >= GEARS[gear] - 0.1 and rpm_log_t <= 0.0:
 			rpm_log_t = 0.25
 			print("[racer] automatic at top speed: rpm %d, %.1f m/s" % [roundi(rpm), speed])
 	invuln = maxf(0.0, invuln - delta)
@@ -1242,7 +1490,11 @@ func _drive(delta: float) -> void:
 			_snd("pickup")
 			print("[racer] pickup #%d at %.0f m" % [pickups, dist])
 
+	while split_next < 3 and dist >= race_len * [0.25, 0.5, 0.75][split_next]:
+		run_splits.append([snappedf(dist, 0.1), snappedf(race_t, 0.01)])
+		split_next += 1
 	if dist >= race_len:
+		run_splits.append([snappedf(dist, 0.1), snappedf(race_t, 0.01)])
 		state = "finish"
 		state_t = 0.0
 		_msg("FINISH!  %s" % _fmt_time(race_t), 3.0, Color(1, 0.85, 0.3))
@@ -1305,20 +1557,35 @@ func _draw_picker(delta: float) -> void:
 	var k := 1.0 - exp(-delta * 12.0)
 	var visible_any := false
 	var picking := state == "countdown" or (not gaze_ahead and gaze_hover >= 0)
+	var vis := 1.0 if state == "countdown" else gaze_pick_vis
 	var pc := style.pick_colors()
 	for i in 4:
 		var fill := _CLEAR
 		var bar := _CLEAR
-		if picking and _lane_ok(i) and not airborne and not on_ramp:
-			if i == lane_target:
-				fill = pc[0]
-				bar = pc[1]
-			elif i == gaze_hover:
-				fill = pc[2]
-				bar = pc[3]
-			else:
-				fill = pc[4]
-				bar = pc[5]
+		if not airborne and not on_ramp and _lane_pickable(i):
+			if HYBRID_PICK_ZONE:
+				if vis > 0.005:
+					if i == lane_target:
+						fill = pc[0]
+						bar = pc[1]
+					elif picking and i == gaze_hover:
+						fill = pc[2]
+						bar = pc[3]
+					else:
+						fill = pc[4]
+						bar = pc[5]
+					fill = Color(fill, fill.a * vis)
+					bar = Color(bar, bar.a * vis)
+			elif picking:
+				if i == lane_target:
+					fill = pc[0]
+					bar = pc[1]
+				elif i == gaze_hover:
+					fill = pc[2]
+					bar = pc[3]
+				else:
+					fill = pc[4]
+					bar = pc[5]
 		pick_fill[i] = pick_fill[i].lerp(fill, k)
 		pick_bar[i] = pick_bar[i].lerp(bar, k)
 		visible_any = visible_any or pick_bar[i].a > 0.01
@@ -1331,15 +1598,17 @@ func _draw_picker(delta: float) -> void:
 		var x: float = LANES[i]
 		var f: Color = pick_fill[i]
 		var b: Color = pick_bar[i]
-		var s0 := dist + PICK_START
-		var s1 := dist + PICK_FAR - PICK_BAR
+		var s0 := dist + (PICK_ADJ_START if HYBRID_PICK_ZONE else PICK_START)
+		var s1 := dist + PICK_DRAW_FAR - PICK_BAR
 		_road_strip(s0, s1, x, 1.45, Color(f, f.a * 0.35), f, 8)
 		# Side edges, so each lane reads as its own pad.
+		var side_lo := 0.8 if PICK_FRAME else (0.45 if HYBRID_PICK_ZONE else 0.2)
+		var side_hi := 0.9 if PICK_FRAME else 0.7
 		for ex: float in [-1.5, 1.5]:
-			_road_strip(s0, s1, x + ex, 0.07, Color(b, b.a * (0.8 if PICK_FRAME else 0.2)), Color(b, b.a * (0.9 if PICK_FRAME else 0.7)), 8)
-		if PICK_FRAME:
-			_road_strip(s0 - 0.14, s0, x, 1.57, Color(b, b.a * 0.8), Color(b, b.a * 0.8), 1)
-		_road_strip(s1, dist + PICK_FAR, x, 1.57, b, b, 1)
+			_road_strip(s0, s1, x + ex, 0.07, Color(b, b.a * side_lo), Color(b, b.a * side_hi), 8)
+		if PICK_FRAME or HYBRID_PICK_ZONE:
+			_road_strip(s0 - 0.14, s0, x, 1.57, Color(b, b.a * (0.8 if PICK_FRAME else 0.45)), Color(b, b.a * (0.8 if PICK_FRAME else 0.45)), 1)
+		_road_strip(s1, dist + PICK_DRAW_FAR, x, 1.57, b, b, 1)
 	picker_mesh.surface_end()
 
 
@@ -1734,10 +2003,9 @@ func _fish_leap(t: Dictionary, s: float, delta: float) -> void:
 
 
 func _leap_success(what: String) -> void:
-	if leap_counted:
-		return             # one success per leap
 	leap_counted = true
 	leaps_ok += 1
+	count_pulse = 1.0
 	print("[racer] leap cleared #%d: over %s (we are at %.0f m, %.1f m up)" % [leaps_ok, what, dist, car_y])
 
 
@@ -1752,19 +2020,20 @@ func _obstacles(_delta: float) -> void:
 		if not (lane in o.lanes):
 			continue
 		var d: float = float(o.s) - dist
-		if state != "race" or d > 320.0 or d < -float(o.depth) - 12.0:
+		if not leap_active_state(state) or d > 320.0 or d < -float(o.depth) - 12.0:
 			continue
-		bell_t -= _delta
-		if bell_t <= 0.0:
-			bell_t = L.get("bell_every", 1.1)
-			_snd("bell")
-		if not o.warned and d > 0.0:
-			o.warned = true
-			_snd("horn")
-			_msg(str(L.text.warn) % str(o.kind).to_upper(), 2.0, Color(1.0, 0.85, 0.3))
-		# The koi is about 6 m long: nose 2.6 m ahead of its middle, tail 3 m behind.
-		if autopilot and not no_jump and not airborne and leap_cool <= 0.0 and d > 2.6 and d - 2.6 <= maxf(speed, leap.min_speed) * air * 0.38:
-			_leap()
+		if state == "race":
+			bell_t -= _delta
+			if bell_t <= 0.0:
+				bell_t = L.get("bell_every", 1.1)
+				_snd("bell")
+			if not o.warned and d > 0.0:
+				o.warned = true
+				_snd("horn")
+				_msg(str(L.text.warn) % str(o.kind).to_upper(), 2.0, Color(1.0, 0.85, 0.3))
+			# The koi is about 6 m long: nose 2.6 m ahead of its middle, tail 3 m behind.
+			if autopilot and not no_jump and not airborne and leap_cool <= 0.0 and d > 2.6 and d - 2.6 <= maxf(speed, leap.min_speed) * air * 0.38:
+				_leap()
 		# Over it: "ok" only while the koi is in the air and high enough, from the nose reaching it to the tail leaving it.
 		var over: bool = dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth)
 		if over:
@@ -1774,7 +2043,7 @@ func _obstacles(_delta: float) -> void:
 			o["done"] = true
 			if o.ok and not o.hit:
 				_leap_success("the %s at %.0f m" % [o.kind, float(o.s)])
-		if not o.hit and dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth) and car_y < float(leap.clear):
+		if state == "race" and not o.hit and dist + 2.6 > float(o.s) and dist - 3.0 < float(o.s) + float(o.depth) and car_y < float(leap.clear):
 			o.hit = true
 			crashes += 1
 			invuln = 2.6
@@ -1992,7 +2261,7 @@ func _update_traffic(delta: float) -> void:
 			var dz: float = t.z - CAR_Z
 			var reach: float = (t.len + 4.4) * 0.5
 			# A car mostly behind us never crashes into us: it stopped short (see _stop_short).
-			if not leap.is_empty() and state == "race":
+			if not leap.is_empty() and leap_active_state(state) and not t.get("leapt", false):
 				# A leap over a fish: it must be right under the koi (where it would have been a crash), the koi
 				# high enough for as long as they overlap, and the fish behind us at the end.
 				if absf(dz) < reach and absf(t.x - car_x) < 1.9 and t.y < 0.8:
@@ -2000,6 +2269,7 @@ func _update_traffic(delta: float) -> void:
 					t["lo"] = high and t.get("lo", true)
 				elif t.has("lo"):
 					if t.lo and dz >= reach:
+						t["leapt"] = true
 						_leap_success("a %s" % t.kind)
 					t.erase("lo")
 			if state == "race" and invuln <= 0.0 and not airborne and car_y < 0.8 and t.y < 0.8 and absf(dz) < reach and dz < reach * 0.35 and absf(t.x - car_x) < 1.9:
@@ -2123,18 +2393,36 @@ func _update_car_visuals(delta: float) -> void:
 		g.position.y = 0.03 - car_y
 
 
+func _is_eye_tracked_run() -> bool:
+	return race_used_xr and gaze.xr_active and not race_forced_head and race_frames > 0 and float(race_eye_frames) / float(race_frames) >= 0.25
+
+
 func _finish() -> void:
 	engine.level = 0.0
 	engine.stop()
 	var tot := _rank_value()
-	var rank := RacerBoard.rank_for(level, tot, race_t)
+	var defs := RacerBoard.board_defs(level)
+	var probe_entry := {"time": snappedf(race_t, 0.01), "crashes": crashes, "total": snappedf(RacerBoard.total(race_t, crashes), 0.01),
+		"manual": manual, "leaps": leaps_ok, "nip": int(city.mowed) if L.text.has("count") else 0, "score": int(tot)}
+	var local_all := RacerBoard.entries(level)
+	var best_rank := 999
+	for bdef: Dictionary in defs:
+		var r := RacerBoard.rank_in_view(local_all, bdef, probe_entry)
+		if r > 0:
+			best_rank = mini(best_rank, r)
+		var g_entries := RacerBoard.online_view_entries(level, str(bdef.slot))
+		var gr := RacerBoard.rank_in_view(g_entries, bdef, probe_entry)
+		if gr > 0:
+			best_rank = mini(best_rank, gr)
+	var rank := best_rank if best_rank < 999 else 1
 	if RacerBoard.mode(level) == "nip":
-		print("[racer] ranked by catnip: %d m (%d mowed - %d crashes x %d m), time %.2f, would rank #%d" % [int(tot), int(city.mowed), crashes, int(L.get("crash_nip", 0)), race_t, rank])
+		print("[racer] ranked by catnip: %d m (%d mowed - %d crashes x %d m), time %.2f, would rank #%d (eye_tracked=%s)" % [int(tot), int(city.mowed), crashes, int(L.get("crash_nip", 0)), race_t, rank, _is_eye_tracked_run()])
 	else:
-		print("[racer] total %.2f (time %.2f + %d crashes) would rank #%d" % [tot, race_t, crashes, rank])
-	if autopilot or ctx.autotest:
-		_submit("")          # dev runs never go on the board
-	elif rank <= RacerBoard.SHOW:
+		print("[racer] total %.2f (time %.2f + %d crashes) would rank #%d (eye_tracked=%s)" % [tot, race_t, crashes, rank, _is_eye_tracked_run()])
+	var need_initials := str(UI.get_setting("laneracer", "initials", "")).strip_edges() == ""
+	if autopilot or ctx.autotest or not _is_eye_tracked_run():
+		_submit("")          # non-eye-tracked / dev runs never go on the leaderboard
+	elif best_rank <= RacerBoard.SHOW or need_initials:
 		_show_name_entry(rank, tot)
 	else:
 		_submit(str(UI.get_setting("laneracer", "initials", "YOU")))
@@ -2150,6 +2438,7 @@ func _rank_value() -> float:
 ## Arcade initials: a gaze keyboard (look at a letter, or look + trigger).
 func _show_name_entry(rank: int, tot: float) -> void:
 	state = "name"
+	ctx.in_game_menu = true
 	dash.visible = false
 	msg_t = 0.0
 	initials = str(UI.get_setting("laneracer", "initials", ""))
@@ -2162,14 +2451,14 @@ func _show_name_entry(rank: int, tot: float) -> void:
 	name_panel = GazePanel.new(Vector2(1.5, 0.36), "", 32, Color(0.05, 0.05, 0.1, 0.85))
 	name_panel.set_meta("head", "%s  #%d!   %s%s" % ["NEW RECORD" if rank == 1 else "TOP %d" % RacerBoard.SHOW, rank, RacerBoard.show(level, tot), crash_txt])
 	anchor.add_child(name_panel)
-	name_panel.position = UI.place(c, 0.0, 0.0, 11.0, 2.4)
+	name_panel.position = UI.place(c, 0.0, 0.0, 13.5, 2.4)
 	name_panel.look_at(anchor.to_global(c), Vector3.UP, true)
 	name_panel.set_accent(rank == 1)
 	for i in KEYS.size():
 		var k: String = KEYS[i]
-		var card := GazePanel.new(Vector2(0.25, 0.2), k, 40 if k.length() == 1 else 30)
-		ctx.add_card(anchor, card, 0.6, _on_key.bind(k))
-		card.position = UI.place(c, 0.0, -21.0 + (i % 7) * 7.0, 3.5 - (i / 7) * 6.0, 2.3)
+		var card := GazePanel.new(Vector2(0.23, 0.19), k, 40 if k.length() == 1 else 30)
+		ctx.add_card(anchor, card, 1.2, _on_key.bind(k))
+		card.position = UI.place(c, 0.0, -25.5 + (i % 7) * 8.5, 4.5 - (i / 7) * 7.6, 2.3)
 		card.look_at(anchor.to_global(c), Vector3.UP, true)
 		name_cards.append(card)
 	_update_name_panel()
@@ -2214,6 +2503,7 @@ func _submit(who: String) -> void:
 		ctx.remove_card(card)
 	name_cards.clear()
 	ctx.hand_cards = false
+	ctx.in_game_menu = false
 	if name_panel:
 		name_panel.queue_free()
 		name_panel = null
@@ -2222,23 +2512,111 @@ func _submit(who: String) -> void:
 	var nip_rank := RacerBoard.mode(level) == "nip"
 	var id := ""
 	var rank := 0
+	var local_ranks := {"a": 0, "b": 0}
+	var entry := {}
 	if who != "":
-		var entry := {"name": who, "time": snappedf(race_t, 0.01), "crashes": crashes, "total": snappedf(RacerBoard.total(race_t, crashes), 0.01),
+		entry = {"name": who, "time": snappedf(race_t, 0.01), "crashes": crashes, "total": snappedf(RacerBoard.total(race_t, crashes), 0.01),
 			"manual": manual, "style": style.id, "leaps": leaps_ok, "date": Time.get_datetime_string_from_system(false, true)}
 		if L.text.has("count"):
 			entry["nip"] = int(city.mowed)
 			entry["score"] = int(tot)
-		rank = RacerBoard.add(level, entry)
+		local_ranks = RacerBoard.add_dual(level, entry)
+		rank = int(local_ranks.a) if int(local_ranks.a) > 0 else int(local_ranks.b)
 		id = entry.id
 		print("[racer] leaderboard: %s %s -> rank #%d" % [who, RacerBoard.show(level, tot), rank])
 	# Back to floor level before the result panel is placed in front of the player.
 	ctx.set_rig_offset(Vector3.ZERO)
 	if not gaze.xr_active:
 		ctx.desktop_camera.rotation.x = 0.0
-	# The result: one big number (what the level is ranked by), one line of facts, the record, and the board.
+	var will_sync: bool = who != "" and online_run_id != "" and not autopilot and not bool(ctx.autotest) and RacerBoard.API_URL != "" and not OS.has_feature("headless")
+	var defs := RacerBoard.board_defs(level)
+	var local_all := RacerBoard.entries(level)
+	var local_boards := _build_dual_boards(defs, func(bdef: Dictionary) -> Array:
+		return RacerBoard.rows_for_view(level, bdef, local_all, id, 8), "Local")
+	var best_a := RacerBoard.view_best(level, local_all, defs[0])
+	var local_label := "Local: no runs yet" if best_a.is_empty() else "Local: %s %s" % [best_a.name, RacerBoard.show(level, RacerBoard.value(level, best_a))]
+	var local_view := {"boards": local_boards, "rank": rank, "is_best": rank == 1, "label": local_label}
+
+	var world_boards := _build_dual_boards(defs, func(bdef: Dictionary) -> Array:
+		return RacerBoard.rows_for_view(level, bdef, RacerBoard.online_view_entries(level, str(bdef.slot)), "", 8), "World")
+	var w_cached := RacerBoard.online_best(level)
+	var has_cached_world := not w_cached.is_empty()
+	var world_label := ("World: %s %s" % [str(w_cached.get("name", "???")), RacerBoard.show(level, RacerBoard.value(level, w_cached))]) if has_cached_world else ("World: syncing..." if will_sync else "World: no runs yet")
+	var world_view := {"boards": world_boards, "rank": 0, "is_best": false, "label": world_label}
+
+	var note_txt := ""
+	if who == "" and not autopilot and not bool(ctx.autotest) and not _is_eye_tracked_run():
+		note_txt = "Eye tracking required to submit"
+
+	var active_boards := world_boards if has_cached_world else local_boards
+	var res := _result_dict(tot, rank, active_boards, "")
+	res["views"] = {"world": world_view, "local": local_view}
+	res["active_view"] = "world" if has_cached_world else "local"
+	if note_txt != "":
+		res["note"] = note_txt
+	ctx.finish_game(roundi(tot * 10.0), "", res)
+	var seq: int = ctx.result_seq
+	if will_sync:
+		var my_entry := entry.duplicate()
+		var submit_payload := {
+			"name": who,
+			"time": snappedf(race_t, 0.01),
+			"crashes": crashes,
+			"manual": manual,
+			"leaps": leaps_ok,
+			"style": style.id,
+			"splits": run_splits,
+		}
+		if L.text.has("count"):
+			submit_payload["nip"] = int(city.mowed)
+		RacerBoard.submit_online(ctx, level, online_run_id, submit_payload, func(ok: bool, data: Dictionary) -> void:
+			if ok:
+				var gid := str(data.get("id", ""))
+				var gboards: Dictionary = data.get("boards", {})
+				var g_arr: Array = []
+				var best_global_rank := 999
+				for bdef: Dictionary in defs:
+					var slot := str(bdef.slot)
+					var bv: Dictionary = gboards.get(slot, {})
+					var r_slot := int(bv.get("rank", 0))
+					if r_slot > 0:
+						best_global_rank = mini(best_global_rank, r_slot)
+					var rows_slot := RacerBoard.rows_for_view(level, bdef, bv.get("entries", []), gid, 8, my_entry if r_slot > 0 else {}, r_slot)
+					g_arr.append({"board_title": "World: " + str(bdef.title), "rule": str(bdef.rule), "rows": rows_slot})
+				var grank := best_global_rank if best_global_rank < 999 else int(data.get("rank", 0))
+				var w := RacerBoard.online_best(level)
+				var w_lbl := "World: no runs yet" if w.is_empty() else "World: %s %s" % [str(w.get("name", "???")), RacerBoard.show(level, RacerBoard.value(level, w))]
+				ctx.update_result_world_view(seq, {"boards": g_arr, "rank": grank, "is_best": grank == 1, "label": w_lbl}, true)
+			else:
+				world_view["label"] = "World: offline"
+				ctx.update_result_world_view(seq, world_view, false))
+	elif not autopilot and not bool(ctx.autotest) and not OS.has_feature("headless") and RacerBoard.API_URL != "" and not has_cached_world:
+		RacerBoard.fetch_online(ctx, level, func(ok: bool, data: Dictionary) -> void:
+			if not ok:
+				return
+			var gboards: Dictionary = data.get("boards", {})
+			var g_arr: Array = []
+			for bdef: Dictionary in defs:
+				var slot := str(bdef.slot)
+				var bv: Dictionary = gboards.get(slot, {})
+				var rows_slot := RacerBoard.rows_for_view(level, bdef, bv.get("entries", []), "", 8)
+				g_arr.append({"board_title": "World: " + str(bdef.title), "rule": str(bdef.rule), "rows": rows_slot})
+			var w := RacerBoard.online_best(level)
+			var w_lbl := "World: no runs yet" if w.is_empty() else "World: %s %s" % [str(w.get("name", "???")), RacerBoard.show(level, RacerBoard.value(level, w))]
+			ctx.update_result_world_view(seq, {"boards": g_arr, "rank": 0, "is_best": false, "label": w_lbl}, true))
+
+
+func _build_dual_boards(defs: Array, rows_fn: Callable, prefix: String) -> Array:
+	var out: Array = []
+	for bdef: Dictionary in defs:
+		out.append({"board_title": "%s: %s" % [prefix, str(bdef.title)], "rule": str(bdef.rule), "rows": rows_fn.call(bdef)})
+	return out
+
+
+func _result_dict(tot: float, rank: int, board_list: Array, record_txt: String) -> Dictionary:
+	var nip_rank := RacerBoard.mode(level) == "nip"
 	var crash_txt := "%d crash%s" % [crashes, "" if crashes == 1 else "es"]
-	var res := {"title": str(L.name), "rank": rank, "is_best": rank == 1,
-		"board_title": "Leaderboard", "rows": RacerBoard.rows(level, id)}
+	var res := {"title": str(L.name), "rank": rank, "is_best": rank == 1, "boards": board_list}
 	if nip_rank:
 		res["hero"] = _thousands(tot)
 		res["label"] = "m of catnip"
@@ -2252,13 +2630,12 @@ func _submit(who: String) -> void:
 			res["facts"] = "%d leap%s cleared  ·  %s" % [leaps_ok, "" if leaps_ok == 1 else "s", crash_txt if crashes > 0 else "no crashes"]
 		else:
 			res["facts"] = "top %s  ·  %d near miss%s" % [UI.fmt_speed(top_speed * float(L.speed_scale)), near_misses, "" if near_misses == 1 else "es"]
-	var best := RacerBoard.best(level)
-	if not best.is_empty():
-		res["record"] = "Record:  %s  %s" % [best.name, RacerBoard.show(level, RacerBoard.value(level, best))]
+	if record_txt != "":
+		res["record"] = record_txt
 	# A card to go straight on to the next level (after the last one: back to level 1).
 	var nxt := level % RacerLevel.COUNT + 1
 	res["next"] = {"label": "Next level" if nxt > level else "Level 1", "call": _go_level.bind(nxt)}
-	ctx.finish_game(roundi(tot * 10.0), "", res)
+	return res
 
 
 func _go_level(n: int) -> void:

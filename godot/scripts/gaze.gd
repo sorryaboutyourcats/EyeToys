@@ -68,6 +68,44 @@ func _ready() -> void:
 	load_calibration()
 
 
+func sync_head() -> void:
+	for f in _filters:
+		f.reset()
+	_last_raw = Vector3.ZERO
+	if xr_active and is_instance_valid(xr_camera):
+		var ht := xr_camera.global_transform
+		head_origin = ht.origin
+		head_basis = ht.basis.orthonormalized()
+		head_dir = -head_basis.z
+		origin = head_origin
+		var eye: Variant = null if force_head else _read_eye()
+		if eye != null:
+			var raw: Vector3 = -(eye as Transform3D).basis.z.normalized()
+			_check_flip(raw)
+			if _flip:
+				raw = -raw
+			raw_dir = raw
+			raw_valid = true
+			if calib_enabled and calib.size() == 6:
+				raw = apply_calibration(raw)
+			dir = raw
+			source = "eyes"
+		else:
+			raw_valid = false
+			dir = head_dir
+			source = "head"
+	elif is_instance_valid(desktop_camera):
+		var mp := get_viewport().get_mouse_position()
+		origin = desktop_camera.project_ray_origin(mp)
+		dir = desktop_camera.project_ray_normal(mp)
+		head_origin = desktop_camera.global_position
+		head_basis = desktop_camera.global_basis.orthonormalized()
+		head_dir = -head_basis.z
+		raw_dir = dir
+		raw_valid = true
+		source = "mouse"
+
+
 func update(delta: float) -> void:
 	raw_valid = false
 	eye_fresh = false

@@ -38,8 +38,8 @@ var mirror_eyes: Array = []   # [{pivot: Node3D, ball: Node3D}]
 func start(p_ctx) -> void:
 	ctx = p_ctx
 	gaze = ctx.gaze
-	center = gaze.head_origin
-	base_yaw = UI.yaw_of(gaze.head_dir)
+	center = Vector3(0.0, gaze.head_origin.y, 0.0)
+	base_yaw = 0.0
 	osc = ctx.osc
 
 	main_panel = _panel(Vector2(1.3, 0.32), "I think you just…\n(try something)", 42, 4.0)

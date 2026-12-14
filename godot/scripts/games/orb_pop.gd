@@ -29,8 +29,8 @@ var sphere := SphereMesh.new()
 func start(p_ctx) -> void:
 	ctx = p_ctx
 	gaze = ctx.gaze
-	center = gaze.head_origin
-	base_yaw = UI.yaw_of(gaze.head_dir)
+	center = Vector3(0.0, gaze.head_origin.y, 0.0)
+	base_yaw = 0.0
 	sphere.radius = 1.0
 	sphere.height = 2.0
 	sphere.radial_segments = 20

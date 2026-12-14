@@ -85,7 +85,7 @@ Drop `.ply` / `.compressed.ply` / `.sog` / `.splat` files into `godot/splats/` (
 
 Splats are rendered by the MIT-licensed [gdgs](https://github.com/ReconWorldLab/godot-gaussian-splatting) addon (vendored in `addons/gdgs`), using its Raster backend, which supports VR.
 
-## Layout
+## Layoutd9
 - `scripts/main.gd`: XR setup and desktop fallback, menu, game manager, HUD, passthrough switching, `--autotest` self-test, `--start=<game id>` shortcut.
 - `scripts/gaze.gd`: gaze provider (eyes / head / mouse), calibration, smoothing, `is_looking_at`.
 - `scripts/calib_fit.gd`: calibration fitting (affine map in head-local degrees).

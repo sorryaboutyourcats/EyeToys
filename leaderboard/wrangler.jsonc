@@ -1,0 +1,33 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "steamframeeyes-board",
+	"main": "src/worker.js",
+	"compatibility_date": "2026-12-04",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"observability": {
+		"enabled": true,
+		"logs": {
+			"enabled": true,
+			"head_sampling_rate": 1,
+			"invocation_logs": true
+		},
+		"traces": {
+			"enabled": true,
+			"head_sampling_rate": 0.05
+		}
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "steamframeeyes-board",
+			"database_id": "bf670b5e-295c-4e2c-99b5-f5ea02d15a46"
+		},
+		{
+			"binding": "steamframeeyes_board",
+			"database_name": "steamframeeyes-board",
+			"database_id": "bf670b5e-295c-4e2c-99b5-f5ea02d15a46"
+		}
+	]
+}

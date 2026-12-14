@@ -78,8 +78,8 @@ const DEFS := {
 		"speed_scale": 1.0,
 		"sound": {"engine": "engine"},
 		"text": {
-			"intro": "Eyes open = gas.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the car to move into it.\nWink your LEFT eye to HONK: cars with a green light pull over.\nThe road forks and a train crosses: take the RAMP in the right lane.",
-			"warn": "TRAIN!  RAMP: RIGHT LANE", "gate": "CRASH!  RAMP = RIGHT LANE", "honk": "BEEP BEEP!",
+			"intro": "Eyes open = gas.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of the car to move into it.\nWink your LEFT eye to HONK: cars with a green light pull over.\nThe road forks and a train crosses: take the RAMP.",
+			"warn": "TRAIN!  TAKE THE RAMP", "gate": "CRASH!  TAKE THE RAMP", "honk": "BEEP BEEP!",
 			"jumped": "jumped the train", "horn_on": "Horn: ON (wink LEFT eye)\ngreen-light cars pull over", "honks": "honk",
 		},
 	},
@@ -114,7 +114,7 @@ const DEFS := {
 		# below the player's eyes, 3.8 m up, so the koi is seen from above all the way), then
 		# `cooldown` seconds (from take-off) before the next. `clear` = how high the koi must be over an
 		# obstacle, `min_speed` = a leap always carries at least this fast, `wink_s` = how long the left eye must stay shut.
-		"leap": {"vy": 11.0, "gravity": 21.0, "cooldown": 2.8, "min_speed": 18.0, "clear": 1.0, "wink_s": 0.1},
+		"leap": {"vy": 11.0, "gravity": 21.0, "cooldown": 2.8, "min_speed": 18.0, "clear": 1.0, "wink_s": 0.055},
 		# Things to leap over: `depth` metres from `s`, across these lanes. In the fork the left branch
 		# (lanes 0-2, with traffic) has one log; the right branch (lane 3, no traffic) has two rock bars.
 		"obstacles": [
@@ -166,23 +166,21 @@ const DEFS := {
 		# with at most max0 cats per row, max1 after `late` (0..1 of that stretch).
 		"thin": {"from": 0.4, "gap0": 1.3, "gap1": 2.6, "max0": 2, "max1": 1, "late": 0.4},
 		# The boost: +add m/s that eases out over `time` seconds; `cooldown` seconds (from its start) before the next.
-		"boost": {"add": 12.0, "time": 1.5, "cooldown": 4.0, "wink_s": 0.1},
+		"boost": {"add": 12.0, "time": 1.5, "cooldown": 4.0, "wink_s": 0.055},
 		"sound": {"engine": "mower", "bell": "chime", "horn": "quack", "cutoff": "meow", "jump": "hop", "land": "thump",
 			"bad": "yowl", "pickup": "sparkle", "boost": "purrzoom", "count": "nip"},
 		"text": {
-			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST; the ring around the cat turns gold when it is ready.\nMOST CATNIP WINS: fresh catnip counts once, the lime BABY catnip that grows back behind every mower counts DOUBLE.\nThe path splits around a pond, then a river: take the DOCK in the THIRD lane (the signs point at it).",
-			"warn": "RIVER!  DOCK: 3RD LANE", "gate": "FENCE!  DOCK = 3RD LANE", "jump": "HOP!",
+			"intro": "Eyes open = mow.  Squint = ease off.  Close both eyes = BRAKE.\nLook at a lane just ahead of your cat to move into it.\nWINK your LEFT eye for a BOOST.\nMOST CATNIP WINS: fresh catnip counts once, the lime BABY catnip that grows back behind every mower counts DOUBLE.\nThe path splits around a pond, then a river: take the DOCK.",
+			"warn": "RIVER!  TAKE THE DOCK", "gate": "FENCE!  TAKE THE DOCK", "jump": "HOP!",
 			"jumped": "hopped the river", "boost": "ZOOM!", "boost_wait": "NOT YET",
 			"count": "nip %s m", "counted": "%s m of catnip",
 			"pickup": "ZOOMIES!  ¢50", "pickups": "zoomies",
 		},
-		# Closer than the other levels: the cat is small. The cat sits about 29 degrees below the horizon and the pads
-		# (more than the project's +-15 degree comfort rule; to be judged in the headset); the lane pads are 8-16 degrees down.
+		# Closer than the other levels: the cat is small.
 		"camera": {"car_z": -6.0, "rig_y": 3.2, "desktop_pitch": -18.0,
-			# The pick zone as angles below the horizon, the same band of the view as in levels 1 and 2 (there, in
-			# metres: -3 .. 18 m ahead of a car 10 m away, seen from 3.8 m up). The pads float above the catnip
-			# (`pick_y`), and the gaze is dropped onto that height (`pick_plane`), not onto the ground under it.
-			"pick_deg": {"near": 28.5, "start": 15.7, "far": 7.7, "unlock": 8.6, "bar": 8.4},
+			# Pick zone in metres relative to the cat: starts close behind/beside it and extends out to 20 m ahead,
+			# so looking near the cat or just ahead of the mower switches lanes immediately without overshooting.
+			"pick_near": -2.5, "pick_start": 3.0, "pick_far": 20.0, "pick_unlock": 17.0, "pick_bar": 2.5,
 			"pick_y": 0.68, "pick_plane": 0.68, "pick_frame": true},
 		# A low hop: the eye is not raised for the jump, and the cat must not fly up out of view.
 		"jump": {"k": 0.06, "vy": Vector2(4.0, 5.5), "gravity": 30.0},

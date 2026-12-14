@@ -38,10 +38,15 @@ func _ready() -> void:
 			print("[osc] can't listen on UDP port %d (%s); another app (e.g. VRChat) may be using it" % [port, error_string(err)])
 
 
-func _exit_tree() -> void:
+func close_ports() -> void:
 	for p in _peers:
-		p.udp.close()
+		(p.udp as PacketPeerUDP).close()
 	_peers.clear()
+	ports_open.clear()
+
+
+func _exit_tree() -> void:
+	close_ports()
 
 
 func _process(_delta: float) -> void:
